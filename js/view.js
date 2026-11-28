@@ -160,7 +160,7 @@ export class SimView {
     const p = this.pending;
     switch (this._tool) {
       case Tool.MOVE: return 'Drag parts. Selected part: drag the green dot to rotate it.';
-      case Tool.PIN: return 'Tap where 2 parts overlap to pin them. Tap 1 part to pin it to the ground.';
+      case Tool.PIN: return 'Tap where 2 parts overlap to pin them. Tap a single part to choose pinning it to the ground ⏚.';
       case Tool.SLIDE: return p == null ? 'Tap the part that will slide.' : `Now tap the rail (or a rectangle) for ${p.name}.`;
       case Tool.SLOT: return p == null ? 'Tap the END (or point) of the part that should ride along a surface.' : 'Now tap the surface it rides on (tap near the top or bottom edge).';
       case Tool.BELT: return p == null ? 'Tap a gear (sprocket), pulley or disc.' : 'Now tap the other wheel for the belt/chain.';
@@ -201,17 +201,36 @@ export class SimView {
     }
 
     const groups = this.weldGroups();
+    // pins / slot pins sit at the layer of their parts: drawn right after the upper of the two parts it joins,
+    // so a part lying on top of that pair still covers the pin
+    const layer = new Map();          // body id → when it was drawn
+    let step = 0;
+    const pinsAt = new Map();         // step → pins to draw then
+    const isPin = (j) => j.kind === JointKind.PIN || j.kind === JointKind.SLOT;
+    const drawPinsAt = (k) => { for (const j of pinsAt.get(k) ?? []) this.drawJoint(c, j); };
+    const order = [];                 // [members drawn at this step]
     for (const b of s.bodies) {
       const g = groups.get(b.id);
-      if (!g) { if (!b.cut && Exporter.hasRounding([b])) this.drawGroup(c, [b]); else this.drawBody(c, b); }
-      else if (b === (g.anchor ??= ([...g].reverse().find(m => !m.cut) ?? g[g.length - 1]))) this.drawGroup(c, g);   // holes don't lift the piece to the front
+      if (!g) order.push([b]);
+      else if (b === (g.anchor ??= ([...g].reverse().find(m => !m.cut) ?? g[g.length - 1]))) order.push(g);
+    }
+    order.forEach((ms, k) => { for (const m of ms) layer.set(m.id, k); });
+    for (const j of s.joints) if (isPin(j)) {
+      const k = Math.max(layer.get(j.a) ?? -1, j.b >= 0 ? layer.get(j.b) ?? -1 : -1);
+      if (!pinsAt.has(k)) pinsAt.set(k, []); pinsAt.get(k).push(j);
+    }
+    drawPinsAt(-1);
+    for (const ms of order) {
+      if (ms.length === 1 && !groups.get(ms[0].id)) { const b = ms[0]; if (!b.cut && Exporter.hasRounding([b])) this.drawGroup(c, [b]); else this.drawBody(c, b); }
+      else this.drawGroup(c, ms);   // holes don't lift the piece to the front
+      drawPinsAt(step++);
     }
     if (!this._cleanAlways) {     // 👁 View hides springs too (they still work)
       for (const j of s.joints) if (j.spring === 1 && j.kind === JointKind.SLIDE && j.sol === 0) this.drawSpring(c, j);
       for (const j of s.joints) if (j.spring === 1 && j.kind === JointKind.PIN) this.drawTorsion(c, j);
     }
     for (const j of s.joints) if (j.kind === JointKind.BELT) this.drawBelt(c, j);
-    for (const j of s.joints) if (j.kind !== JointKind.BELT) this.drawJoint(c, j);
+    for (const j of s.joints) if (j.kind !== JointKind.BELT && j.kind !== JointKind.PIN && j.kind !== JointKind.SLOT) this.drawJoint(c, j);
     this.drawLabels(c);
     if (this._tool === Tool.CORNER) this.drawCornerMarks(c);
     if (this._cleanAlways) {
@@ -1151,10 +1170,17 @@ export class SimView {
       case Tool.PIN: {
         if (hits.length === 0) { this.status('Nothing here. Tap on a part.'); return; }
         const top = hits[0], under = hits[1] ?? null;
-        const p = under ? this.snapTogether(w, top, under) : this.snap(w, [top]);
-        s.pin(p, top, under);
-        this.status(under ? `Pinned ${top.name} + ${under.name}.` : `Pinned ${top.name} to the ground.`);
-        this.done();
+        if (under) {
+          s.pin(this.snapTogether(w, top, under), top, under);
+          this.status(`Pinned ${top.name} + ${under.name}.`);
+          this.done();
+          break;
+        }
+        // only one part here: grounding is never automatic, it has to be chosen
+        const p = this.snap(w, [top]);
+        const ground = () => { s.pin(p, top, null); this.status(`Pinned ${top.name} to the ground ⏚.`); this.done(); this.invalidate(); };
+        if (this.onChoose) this.onChoose(`Only ${top.name} is here`, [`⏚ Pin ${top.name} to the ground`], i => { if (i === 0) ground(); });
+        else this.status(`Only ${top.name} is here: tap where 2 parts overlap to pin them.`);
         break;
       }
       case Tool.SLIDE: {
