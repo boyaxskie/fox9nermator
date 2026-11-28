@@ -366,6 +366,7 @@ export const Collision = {
       const a = s.bodies[i]; const b = s.bodies[k];
       if (a.fixed && b.fixed) continue;
       if (!act.has(a.id) || !act.has(b.id)) continue;
+      if ((a.plane || 1) !== (b.plane || 1)) continue;   // stacked on different planes: they pass over each other
       const kk = key(a.id, b.id);
       if (ex.has(kk)) continue;
       if (pairContact(hm, a, sh[i], b, sh[k], false)) out.add(kk);
@@ -382,6 +383,7 @@ export const Collision = {
       const a = s.bodies[i]; const b = s.bodies[k];
       if (a.fixed && b.fixed) continue;
       if (!act.has(a.id) || !act.has(b.id)) continue;
+      if ((a.plane || 1) !== (b.plane || 1)) continue;   // stacked on different planes: they pass over each other
       const kk = key(a.id, b.id);
       if (ex.has(kk) || ignore.has(kk)) continue;
       if (pairContact(hm, a, sh[i], b, sh[k], false)) return true;
@@ -404,6 +406,7 @@ export const Collision = {
       const a = s.bodies[i]; const b = s.bodies[k];
       if (a.fixed && b.fixed) continue;
       if (!act.has(a.id) || !act.has(b.id)) continue;
+      if ((a.plane || 1) !== (b.plane || 1)) continue;   // stacked on different planes: they pass over each other
       const kk = key(a.id, b.id);
       if (ex.has(kk) || ignore.has(kk)) continue;
       const best = pairContact(hm, a, sh[i], b, sh[k], true);

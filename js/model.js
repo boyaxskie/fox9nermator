@@ -110,6 +110,7 @@ export class Body {
     this.wall = 2.0;       // TUBE wall thickness
     this.noGravity = false;   // true = this part ignores gravity (floats)
     this.strong = false;      // true = holds its position like an actuator: can't be pushed back
+    this.plane = 1;           // stacking plane: parts only bump into parts on the same plane (a pin can join any two)
     this.stroke = 10.0;       // SOLENOID: how far the plunger travels (mm)
     this.pushType = false;    // SOLENOID: false = pull (plunger pulls in when ON), true = push (pushes out)
     this.plain = false;       // DISC: true = plain solid disc (no spokes)
@@ -667,7 +668,10 @@ export class Scene {
     return this.bodies.filter((it) => ids.has(it.id));
   }
 
-  toFront(b) { const g = this.weldGroupOf(b); const gs = new Set(g); removeIf(this.bodies, (x) => gs.has(x)); this.bodies.push(...g); }
+  // higher planes are drawn in front of lower ones; Front / Back only reorder inside a plane
+  sortPlanes() { const ord = new Map(this.bodies.map((b, i) => [b, i])); this.bodies.sort((p, q) => ((p.plane || 1) - (q.plane || 1)) || (ord.get(p) - ord.get(q))); }
+  setPlane(b, n) { for (const m of this.weldGroupOf(b)) m.plane = n; this.sortPlanes(); }
+  toFront(b) { const g = this.weldGroupOf(b); const gs = new Set(g); removeIf(this.bodies, (x) => gs.has(x)); this.bodies.push(...g); this.sortPlanes(); }
   // copy a part, with everything welded to it (holes, pockets, notches stay), a little to the side.
   // Pins / slides to other parts are not copied: the copy is free. Returns the copy of b.
   duplicate(b, dx = 20.0, dy = -20.0) {
@@ -715,7 +719,7 @@ export class Scene {
     this.bodies.push(...copies);
     return copies.find((n) => !n.cut) ?? copies[0];
   }
-  toBack(b) { const g = this.weldGroupOf(b); const gs = new Set(g); removeIf(this.bodies, (x) => gs.has(x)); this.bodies.unshift(...g); }
+  toBack(b) { const g = this.weldGroupOf(b); const gs = new Set(g); removeIf(this.bodies, (x) => gs.has(x)); this.bodies.unshift(...g); this.sortPlanes(); }
 
   // a rod sliding INSIDE a tube/rect must be drawn in front of it
   fixInnerOrder() {
@@ -967,6 +971,7 @@ export class Scene {
       fixed: b.fixed,
       noGrav: b.noGravity,
       strong: b.strong,
+      ...((b.plane || 1) !== 1 ? { plane: b.plane } : {}),
       stroke: num(b.stroke), push: b.pushType,
       wall: num(b.wall),
       ...(b.plain ? { plain: true } : {}),
@@ -1008,6 +1013,7 @@ export class Scene {
         b.fixed = getBoolean(bo, 'fixed');
         b.noGravity = optBoolean(bo, 'noGrav', false);
         b.strong = optBoolean(bo, 'strong', false);
+        b.plane = Math.max(1, optInt(bo, 'plane', 1));
         b.stroke = optDouble(bo, 'stroke', 10.0);
         b.pushType = optBoolean(bo, 'push', false);
         b.wall = optDouble(bo, 'wall', 2.0);

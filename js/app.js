@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.3.7';
+export const VERSION = '1.3.8';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -224,15 +224,22 @@ class App {
       this.view.commitEdit(); this.syncSel();
       this.say(nv ? `${b.name} is strong: it holds its position and can't be pushed back.` : `${b.name} is normal: other parts can push it.`);
     }));
+    this.planeBtn = B('Plane 1', () => this.withSel(b => {
+      const items = [1, 2, 3, 4, 5].map(n => `Plane ${n}${n === (b.plane || 1) ? '  ✓' : ''}`);
+      this.view.onChoose(`${b.name}: which plane? Parts only bump into parts on the same plane`, items, i => {
+        this.s.setPlane(b, i + 1); this.view.commitEdit(); this.syncSel();
+        this.say(`${b.name} is on plane ${i + 1}: it passes over parts on other planes and only bumps into plane ${i + 1} parts. Pins still join any planes.`);
+      });
+    }));
     this.lockBtn = B('Lock', () => this.withSel(b => { b.fixed = !b.fixed; this.view.commitEdit(); this.syncSel(); }));
     this.selName = el('div', { id: 'selname' });
     const selBtns = el('div', { class: 'scroll' },
       this.playBtn, this.solBtn, this.solModeBtn, this.modeBtn, this.dirBtn,
       B('Speed', () => this.withSel(b => this.askSpeed(b))),
       B('Spring', () => this.withSel(b => this.askSpring(b))),
-      this.fallsBtn, this.strongBtn,
-      B('Front', () => this.withSel(b => { this.s.toFront(b); this.view.commitEdit(); this.say(`${b.name} is in front.`); })),
-      B('Back', () => this.withSel(b => { this.s.toBack(b); this.view.commitEdit(); this.say(`${b.name} is at the back.`); })),
+      this.fallsBtn, this.strongBtn, this.planeBtn,
+      B('Front', () => this.withSel(b => { this.s.toFront(b); this.view.commitEdit(); this.say(`${b.name} is drawn in front. It still bumps into parts on its plane: use Plane to let it pass over them.`); })),
+      B('Back', () => this.withSel(b => { this.s.toBack(b); this.view.commitEdit(); this.say(`${b.name} is drawn at the back. It still bumps into parts on its plane: use Plane to let it pass under them.`); })),
       B('Size', () => this.withSel(b => this.showSize(b))),
       B('◠ Fillet', () => this.withSel(b => this.askRound(b))),
       B('⭐ Save part', () => this.withSel(b => this.savePart(b))),
@@ -385,6 +392,7 @@ class App {
     this.selBox.classList.toggle('locked', locked);
     this.strongBtn.textContent = b.strong ? 'Strong: ON' : 'Strong: OFF';
     this.strongBtn.classList.toggle('on', !!b.strong);
+    this.planeBtn.textContent = `Plane ${b.plane || 1}`; this.planeBtn.classList.toggle('on', (b.plane || 1) !== 1);
     const sj = this.s.solenoidOf(b);
     this.solBtn.textContent = !sj ? '⚡ Solenoid' : sj.sol === 2 ? '⚡ ON' : '⚡ OFF';
     this.solBtn.classList.toggle('warn', sj?.sol === 2);
