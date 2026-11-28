@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.3.8';
+export const VERSION = '1.3.9';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -226,9 +226,9 @@ class App {
     }));
     this.planeBtn = B('Plane 1', () => this.withSel(b => {
       const items = [1, 2, 3, 4, 5].map(n => `Plane ${n}${n === (b.plane || 1) ? '  ✓' : ''}`);
-      this.view.onChoose(`${b.name}: which plane? Parts only bump into parts on the same plane`, items, i => {
+      this.view.onChoose(`${b.name}: which plane? Plane 1 = front, 2 = behind it. Parts only bump into parts on the same plane`, items, i => {
         this.s.setPlane(b, i + 1); this.view.commitEdit(); this.syncSel();
-        this.say(`${b.name} is on plane ${i + 1}: it passes over parts on other planes and only bumps into plane ${i + 1} parts. Pins still join any planes.`);
+        this.say(`${b.name} is on plane ${i + 1}${i === 0 ? ' (front)' : ` (behind plane ${i})`}: it passes parts on other planes and only bumps into plane ${i + 1} parts. Pins still join any planes.`);
       });
     }));
     this.lockBtn = B('Lock', () => this.withSel(b => { b.fixed = !b.fixed; this.view.commitEdit(); this.syncSel(); }));
@@ -238,8 +238,8 @@ class App {
       B('Speed', () => this.withSel(b => this.askSpeed(b))),
       B('Spring', () => this.withSel(b => this.askSpring(b))),
       this.fallsBtn, this.strongBtn, this.planeBtn,
-      B('Front', () => this.withSel(b => { this.s.toFront(b); this.view.commitEdit(); this.say(`${b.name} is drawn in front. It still bumps into parts on its plane: use Plane to let it pass over them.`); })),
-      B('Back', () => this.withSel(b => { this.s.toBack(b); this.view.commitEdit(); this.say(`${b.name} is drawn at the back. It still bumps into parts on its plane: use Plane to let it pass under them.`); })),
+      B('Front', () => this.withSel(b => { this.s.toFront(b); this.view.commitEdit(); this.say(`${b.name} is drawn in front. It still bumps into parts on its plane: use Plane to let it pass them.`); })),
+      B('Back', () => this.withSel(b => { this.s.toBack(b); this.view.commitEdit(); this.say(`${b.name} is drawn at the back. It still bumps into parts on its plane: use Plane to let it pass them.`); })),
       B('Size', () => this.withSel(b => this.showSize(b))),
       B('◠ Fillet', () => this.withSel(b => this.askRound(b))),
       B('⭐ Save part', () => this.withSel(b => this.savePart(b))),

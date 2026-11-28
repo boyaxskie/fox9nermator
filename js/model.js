@@ -668,8 +668,8 @@ export class Scene {
     return this.bodies.filter((it) => ids.has(it.id));
   }
 
-  // higher planes are drawn in front of lower ones; Front / Back only reorder inside a plane
-  sortPlanes() { const ord = new Map(this.bodies.map((b, i) => [b, i])); this.bodies.sort((p, q) => ((p.plane || 1) - (q.plane || 1)) || (ord.get(p) - ord.get(q))); }
+  // plane 1 is the front, plane 2 behind it, and so on; Front / Back only reorder inside a plane
+  sortPlanes() { const ord = new Map(this.bodies.map((b, i) => [b, i])); this.bodies.sort((p, q) => ((q.plane || 1) - (p.plane || 1)) || (ord.get(p) - ord.get(q))); }
   setPlane(b, n) { for (const m of this.weldGroupOf(b)) m.plane = n; this.sortPlanes(); }
   toFront(b) { const g = this.weldGroupOf(b); const gs = new Set(g); removeIf(this.bodies, (x) => gs.has(x)); this.bodies.push(...g); this.sortPlanes(); }
   // copy a part, with everything welded to it (holes, pockets, notches stay), a little to the side.
