@@ -986,14 +986,15 @@ export class SimView {
     for (const sp of b.snapPoints()) { const p = b.toWorld(sp.x, sp.y), d = hypot(p.x - w.x, p.y - w.y); if (d < bestD) { bestD = d; best = p; } }
     return best;
   }
+  // pin 2 parts right where they are now: nothing is moved to make holes line up (positions you measured / typed stay).
+  // The pin goes to a hole / snap point near the finger only if that point lies inside BOTH parts, else exactly under the finger.
   snapTogether(w, top, under) {
-    const reach = 40 / this.scale;
-    const su = this.nearestSnap(w, under, reach), st = this.nearestSnap(w, top, reach);
-    if (su && st) {
-      if (!top.fixed) { top.x += su.x - st.x; top.y += su.y - st.y; return su; }
-      if (!under.fixed) { under.x += st.x - su.x; under.y += st.y - su.y; return st; }
+    let best = w, bestD = 16 / this.scale;
+    for (const b of [top, under]) for (const sp of b.snapPoints()) {
+      const p = b.toWorld(sp.x, sp.y), d = hypot(p.x - w.x, p.y - w.y);
+      if (d < bestD && top.contains(p.x, p.y, 0) && under.contains(p.x, p.y, 0)) { bestD = d; best = p; }
     }
-    return this.snap(w, [top, under]);
+    return best;
   }
   jointNear(px, py) {
     let best = null, bestD = 18;
