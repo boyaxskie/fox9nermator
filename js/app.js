@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.4.0';
+export const VERSION = '1.4.1';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -292,7 +292,7 @@ class App {
       B('+ Rect', () => this.addPart(BodyType.RECT)), B('+ Gear', () => this.addPart(BodyType.GEAR)),
       B('+ Rail', () => this.addPart(BodyType.RAIL)), B('+ Tube', () => this.addPart(BodyType.TUBE)),
       B('+ Pulley', () => this.addPart(BodyType.PULLEY)), B('+ Disc', () => this.addPart(BodyType.DISC)), B('+ Circle', () => this.addCircle()), B('+ Oval', () => this.addPart(BodyType.OVAL)), B('⭐ My parts', () => this.showMyParts()),
-      B('+ Solenoid', () => this.addSolenoid()), B('+ Rack', () => this.addPart(BodyType.RACK)),
+      B('+ Screw', () => this.addScrew()), B('+ Solenoid', () => this.addSolenoid()), B('+ Rack', () => this.addPart(BodyType.RACK)),
       this.unitsBtn, this.gravityBtn, this.collideBtn,
       B('Fit', () => this.view.fit()),
       B('Clear trace', () => { this.s.trace.length = 0; this.s.recordTrace(); this.view.refresh(); }),
@@ -423,6 +423,22 @@ class App {
     b.plain = true; b.w = 60; b.h = 60;
     this.setTool(Tool.MOVE); this.view.select(b); this.view.commitEdit();
     this.say(`${b.name} added (plain disc, ⌀ ${fmtLen(60)} ${Units.label}). Change it with Size. Pin it in the center to make a wheel or cam.`);
+  }
+  // + Screw: a locked threaded rod (M8, 1.25 mm per turn) with a bar on it as the nut, ready to ⟳ Turn
+  addScrew() {
+    Dialog.open({
+      title: 'Lead screw: which way does it move the bar?', items: ['↕ Up and down (screw standing)', '↔ Left and right (screw lying)'], buttons: [{ text: 'Cancel' }],
+      onItem: i => {
+        const c = this.view.centerWorld();
+        const scr = this.s.add(BodyType.RAIL, c.x, c.y);
+        scr.w = 160; scr.h = 8; scr.a = i === 0 ? Math.PI / 2 : 0; scr.fixed = true; scr.pitch = 1.25; scr.label = `Screw ${scr.id}`;
+        const nut = this.s.add(BodyType.RECT, c.x, c.y);
+        nut.w = 100; nut.h = 16; nut.a = scr.a + Math.PI / 2; nut.label = `Nut ${nut.id}`;
+        this.s.slide(nut, scr);
+        this.setTool(Tool.MOVE); this.view.select(nut); this.view.commitEdit(); this.syncSel();
+        this.say(`${scr.name} (M8, 1.25 mm per turn, locked) with ${nut.name} on it. Tap ⟳ Turn or ▶ Play to move ${nut.name}; 🔩 changes the thread, Size changes the bar.`);
+      },
+    });
   }
   addSolenoid() {
     Dialog.open({
