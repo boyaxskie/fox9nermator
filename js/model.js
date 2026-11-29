@@ -110,6 +110,7 @@ export class Body {
     this.wall = 2.0;       // TUBE wall thickness
     this.noGravity = false;   // true = this part ignores gravity (floats)
     this.strong = false;      // true = holds its position like an actuator: can't be pushed back
+    this.pitch = 0;           // lead screw: mm the nut travels per turn (0 = plain rail / bar)
     this.plane = 1;           // stacking plane: parts only bump into parts on the same plane (a pin can join any two)
     this.stroke = 10.0;       // SOLENOID: how far the plunger travels (mm)
     this.pushType = false;    // SOLENOID: false = pull (plunger pulls in when ON), true = push (pushes out)
@@ -825,8 +826,10 @@ export class Scene {
       j.hi = rail.w / 2 + half - keep;
       return;
     }
-    let lo = -rail.w / 2 + half;
-    let hi = rail.w / 2 - half;
+    // how far the part reaches along the guide: its length when it lies along it, its width when it crosses it (a nut on a screw)
+    const da = car.a - rail.a, along = Math.abs(Math.cos(da)) * half + Math.abs(Math.sin(da)) * car.sideHalf();
+    let lo = -rail.w / 2 + along;
+    let hi = rail.w / 2 - along;
     if (lo > hi) { lo = 0.0; hi = 0.0; }
     j.lo = lo; j.hi = hi;
   }
@@ -972,6 +975,7 @@ export class Scene {
       noGrav: b.noGravity,
       strong: b.strong,
       ...((b.plane || 1) !== 1 ? { plane: b.plane } : {}),
+      ...(b.pitch > 0 ? { pitch: num(b.pitch) } : {}),
       stroke: num(b.stroke), push: b.pushType,
       wall: num(b.wall),
       ...(b.plain ? { plain: true } : {}),
@@ -1014,6 +1018,7 @@ export class Scene {
         b.noGravity = optBoolean(bo, 'noGrav', false);
         b.strong = optBoolean(bo, 'strong', false);
         b.plane = Math.max(1, optInt(bo, 'plane', 1));
+        b.pitch = Math.max(0, optDouble(bo, 'pitch', 0));
         b.stroke = optDouble(bo, 'stroke', 10.0);
         b.pushType = optBoolean(bo, 'push', false);
         b.wall = optDouble(bo, 'wall', 2.0);

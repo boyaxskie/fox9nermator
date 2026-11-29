@@ -422,6 +422,7 @@ export class SimView {
       }
     }
     c.setLineDash([]);
+    if (b.pitch > 0 && (b.type === BodyType.RAIL || b.type === BodyType.RECT)) this.drawThread(c, b);
     if (isSel && outline) { c.strokeStyle = C.sel; c.lineWidth = this.px(2.5); c.stroke(outline); }
     if (isPend && outline) { c.strokeStyle = C.pending; c.lineWidth = this.px(3); c.stroke(outline); }
     c.restore();
@@ -1350,6 +1351,31 @@ export class SimView {
   commitEdit() { this.done(); }
 
   // ---------- motor (Play) ----------
+  // ---------- lead screw: a rail / bar with a thread; the part sliding on it is the nut ----------
+  nutOf(screw) { const j = this.s.joints.find(q => q.kind === JointKind.SLIDE && q.b === screw.id); return j ? this.s.byId(j.a) : null; }
+  screwOf(nut) { const j = this.slideOf(nut), g = j ? this.s.byId(j.b) : null; return g?.pitch > 0 ? g : null; }
+  // turns of the screw = how far the nut is along it / pitch (0 at the middle)
+  screwTurns(screw) { const n = this.nutOf(screw); return n ? screw.toLocal(n.x, n.y).x / screw.pitch : 0; }
+  // turn the screw by t turns (− = the other way): the nut travels t × pitch, stops at the ends or when blocked
+  turnScrew(nut, t) {
+    const sj = this.slideOf(nut), g = sj && this.s.byId(sj.b); if (!g?.pitch) return 0;
+    this.ignore = Collision.overlappingPairs(this.s);
+    const u0 = g.toLocal(nut.x, nut.y).x, u1 = clamp(u0 + t * g.pitch, sj.lo, sj.hi), p = g.toWorld(u1, sj.ay);
+    this.movePoint(nut, 0, 0, p.x, p.y, 40);
+    this.invalidate(); this.onChanged?.();
+    return (g.toLocal(nut.x, nut.y).x - u0) / g.pitch;
+  }
+  drawThread(c, b) {
+    const hw = b.w / 2, hh = b.h / 2, p = b.pitch;
+    let step = p; while (step * this.scale < 4) step *= 2;          // keep lines at least 4 px apart when zoomed out
+    const nut = this.nutOf(b), u = nut ? b.toLocal(nut.x, nut.y).x : 0;
+    const off = ((u % step) + step) % step;                            // the thread moves along as the screw turns
+    c.save(); c.beginPath(); c.rect(-hw, -hh, b.w, b.h); c.clip();
+    c.strokeStyle = 'rgba(0,0,0,0.45)'; c.lineWidth = this.px(1.2); c.setLineDash([]);
+    c.beginPath();
+    for (let x = -hw - step + off; x < hw + step; x += step) { c.moveTo(x - step * 0.3, -hh); c.lineTo(x + step * 0.3, hh); }
+    c.stroke(); c.restore();
+  }
   slideOf(b) { return this.s.joints.find(j => j.kind === JointKind.SLIDE && j.a === b.id) ?? null; }
   isSpring(j) { return j.spring === 1 && (j.kind === JointKind.SLIDE || j.kind === JointKind.PIN); }
   pinOf(b) {
@@ -1403,6 +1429,7 @@ export class SimView {
       if (u1 <= sj.lo) { u1 = sj.lo; atEnd = true; }
       const t = g.toWorld(u1, sj.ay);
       this.movePoint(b, 0, 0, t.x, t.y, 12);
+      if (g.pitch > 0) this.status(`${b.name} on screw ${g.name}: ${fmt(g.toLocal(b.x, b.y).x / g.pitch, 2)} turns from the middle (${fmt(this.mmPerSec / g.pitch * 60, 0)} turns/min).`);
       const want = abs(u1 - u0);
       const stuck = want > 1e-6 && abs(g.toLocal(b.x, b.y).x - u0) < want * 0.2;
       if (this.playOnce) {

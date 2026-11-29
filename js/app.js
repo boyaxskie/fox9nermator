@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.3.9';
+export const VERSION = '1.4.0';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -210,7 +210,7 @@ class App {
     this.status = el('div', { id: 'status' });
 
     // selected-part rows
-    this.playBtn = B('▶ Play', () => { const v = this.view; if (v.motorBody) v.stopMotor(); else { const b = this.selected(); if (b) v.startMotor(b); } }, 'accent');
+    this.playBtn = B('▶ Play', () => { const v = this.view; if (v.motorBody) v.stopMotor(); else { let b = this.selected(); if (b?.pitch > 0 && v.nutOf(b)) b = v.nutOf(b); if (b) v.startMotor(b); } }, 'accent');   // ▶ on a screw turns it: its nut travels
     this.solBtn = this.solenoidButton();
     this.solModeBtn = B('', () => {
       this.solHold = !this.solHold; store.set('solHold', this.solHold); this.syncSel();
@@ -236,6 +236,8 @@ class App {
     const selBtns = el('div', { class: 'scroll' },
       this.playBtn, this.solBtn, this.solModeBtn, this.modeBtn, this.dirBtn,
       B('Speed', () => this.withSel(b => this.askSpeed(b))),
+      this.screwBtn = B('🔩 Screw', () => this.withSel(b => this.askScrew(b))),
+      this.turnBtn = B('⟳ Turn', () => this.withSel(b => this.askTurn(b))),
       B('Spring', () => this.withSel(b => this.askSpring(b))),
       this.fallsBtn, this.strongBtn, this.planeBtn,
       B('Front', () => this.withSel(b => { this.s.toFront(b); this.view.commitEdit(); this.say(`${b.name} is drawn in front. It still bumps into parts on its plane: use Plane to let it pass them.`); })),
@@ -392,6 +394,9 @@ class App {
     this.selBox.classList.toggle('locked', locked);
     this.strongBtn.textContent = b.strong ? 'Strong: ON' : 'Strong: OFF';
     this.strongBtn.classList.toggle('on', !!b.strong);
+    { const sp = this.screwParts(b); this.screwBtn.hidden = !sp.screw || (sp.screw.type !== BodyType.RAIL && sp.screw.type !== BodyType.RECT);
+      this.screwBtn.textContent = sp.screw?.pitch > 0 ? `🔩 ${fmtTrim(sp.screw.pitch)} mm/turn` : '🔩 Screw'; this.screwBtn.classList.toggle('on', sp.screw?.pitch > 0);
+      this.turnBtn.hidden = !(sp.screw?.pitch > 0 && sp.nut); }
     this.planeBtn.textContent = `Plane ${b.plane || 1}`; this.planeBtn.classList.toggle('on', (b.plane || 1) !== 1);
     const sj = this.s.solenoidOf(b);
     this.solBtn.textContent = !sj ? '⚡ Solenoid' : sj.sol === 2 ? '⚡ ON' : '⚡ OFF';
@@ -501,8 +506,49 @@ class App {
       },
     });
   }
+  // 🔩 Screw: the rail / bar a part slides on gets a thread (lead screw); turning it moves the sliding part (the nut)
+  screwParts(b) {
+    const v = this.view;
+    if (v.slideOf(b)) { const g = this.s.byId(v.slideOf(b).b); return { screw: g, nut: b }; }
+    if (b.type === BodyType.RAIL || b.type === BodyType.RECT) return { screw: b, nut: v.nutOf(b) };
+    return { screw: null, nut: null };
+  }
+  askScrew(b) {
+    const { screw, nut } = this.screwParts(b);
+    if (!screw || (screw.type !== BodyType.RAIL && screw.type !== BodyType.RECT)) { this.say('🔩 Screw is for a Rail or a Rect that another part slides on (Slide tool: tap the nut part, then the screw).'); return; }
+    const P = [['M6 (1 mm per turn)', 1], ['M8 (1.25 mm)', 1.25], ['M10 (1.5 mm)', 1.5], ['M12 (1.75 mm)', 1.75], ['T8 lead screw (2 mm)', 2], ['T8 lead screw (8 mm, CNC)', 8], ['No thread (plain)', 0]];
+    const inp = input(screw.pitch > 0 ? fmtTrim(screw.pitch) : '', 'mm per turn');
+    const set = (p) => {
+      screw.pitch = p; this.view.commitEdit(); this.syncSel();
+      this.say(p > 0 ? `${screw.name} is a screw: ${fmtTrim(p)} mm per turn.${nut ? ` ${nut.name} is its nut: select it and tap ⟳ Turn or ▶ Play.` : ' Now Slide a part (the nut) on it.'}` : `${screw.name} has no thread now.`);
+    };
+    const d = Dialog.open({ title: `${screw.name}: thread (mm the nut moves per turn)`, body: inp, items: P.map(x => x[0]), onItem: i => set(P[i][1]),
+      buttons: [{ text: 'Cancel' }, { text: 'Set', primary: true, on: () => { const v = Calc.eval(inp.value); if (v != null && v >= 0) set(v); } }] });
+  }
+  askTurn(b) {
+    const { screw, nut } = this.screwParts(b);
+    if (!screw?.pitch || !nut) { this.say(screw?.pitch ? `Slide a part on ${screw.name} first (Slide tool: tap the nut part, then ${screw.name}).` : 'Select the screw or its nut. Make a screw with 🔩 Screw first.'); return; }
+    const Q = [-10, -1, -0.5, 0.5, 1, 10];
+    const inp = input('1', 'turns, e.g. 2.5 or -3');
+    const go = (t) => {
+      const done = this.view.turnScrew(nut, t);
+      this.view.commitEdit(); this.syncSel();
+      const mm = done * screw.pitch;
+      this.say(Math.abs(done - t) < 1e-3 ? `Turned ${screw.name} ${fmtTrim(+t.toFixed(3))} turns: ${nut.name} moved ${fmtTrim(+Units.toUser(Math.abs(mm)).toFixed(3))} ${Units.label}.`
+        : `${nut.name} stopped after ${fmtTrim(+done.toFixed(3))} turns (${fmtTrim(+Units.toUser(Math.abs(mm)).toFixed(3))} ${Units.label}): end of the screw or something blocks it.`);
+    };
+    const d = Dialog.open({ title: `Turn ${screw.name} (${fmtTrim(screw.pitch)} mm per turn). − = the other way`, body: inp, items: Q.map(q => (q > 0 ? '⟳ +' : '⟲ ') + q), onItem: i => go(Q[i]),
+      buttons: [{ text: 'Cancel' }, { text: 'Turn', primary: true, on: () => { const v = Calc.eval(inp.value); if (v != null && v !== 0) go(v); } }] });
+  }
+
   askSpeed(b) {
     const v = this.view;
+    const scr = this.screwParts(b);
+    if (scr.screw?.pitch > 0 && scr.nut) {
+      const p = scr.screw.pitch;
+      this.askStep(`Screw speed (turns per minute) · ${fmtTrim(p)} mm per turn`, +(v.mmPerSec / p * 60).toFixed(1), [30, 60, 120, 300, 600], x => { v.mmPerSec = x * p / 60; store.set('mmPerSec', v.mmPerSec); });
+      return;
+    }
     if (v.slideOf(b)) {
       const quick = Units.inch ? [0.25, 0.5, 1, 2, 4] : [5, 10, 20, 50, 100];
       this.askStep(`Slide speed (${Units.label} per second)`, +Units.toUser(v.mmPerSec).toFixed(4), quick, x => { v.mmPerSec = Units.fromUser(x); store.set('mmPerSec', v.mmPerSec); });
