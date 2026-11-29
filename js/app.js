@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.4.1';
+export const VERSION = '1.4.5';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -289,7 +289,7 @@ class App {
     this.collideBtn = B('', () => { this.view.collide = !this.view.collide; store.set('collide', this.view.collide); this.syncCollide(); });
     const adds = el('div', { class: 'scroll' },
       B('? Help', () => this.showHelp()), B('Projects', () => this.showProjects()), B('CNC Export', () => this.showCncExport()),
-      B('+ Rect', () => this.addPart(BodyType.RECT)), B('+ Gear', () => this.addPart(BodyType.GEAR)),
+      B('+ Rect', () => this.addPart(BodyType.RECT)), B('+ Angle', () => this.addPart(BodyType.ANGLE)), B('+ Triangle', () => this.addPart(BodyType.TRI)), B('+ Gear', () => this.addPart(BodyType.GEAR)),
       B('+ Rail', () => this.addPart(BodyType.RAIL)), B('+ Tube', () => this.addPart(BodyType.TUBE)),
       B('+ Pulley', () => this.addPart(BodyType.PULLEY)), B('+ Disc', () => this.addPart(BodyType.DISC)), B('+ Circle', () => this.addCircle()), B('+ Oval', () => this.addPart(BodyType.OVAL)), B('⭐ My parts', () => this.showMyParts()),
       B('+ Screw', () => this.addScrew()), B('+ Solenoid', () => this.addSolenoid()), B('+ Rack', () => this.addPart(BodyType.RACK)),
@@ -646,6 +646,8 @@ class App {
       [T.TUBE]: () => [len('Length', b.w, v => { b.w = v; }), len('Outer width', b.h, v => { b.h = v; }), len('Wall thickness', b.wall, v => { b.wall = v; })],
       [T.RECT]: () => [len('Length', b.w, v => { b.w = v; }), len('Width', b.h, v => { b.h = v; })],
       [T.OVAL]: () => [len('Length', b.w, v => { b.w = v; }), len('Width', b.h, v => { b.h = v; })],
+      [T.ANGLE]: () => [len('Leg A (along)', b.w, v => { b.w = v; }), len('Leg B (up)', b.h, v => { b.h = v; }), len('Thickness', b.wall, v => { b.wall = v; })],
+      [T.TRI]: () => [len('Base', b.w, v => { b.w = v; }), len('Height', b.h, v => { b.h = v; }), ['Top corner, % from left (0 = right angle, 50 = middle)', b.skew * 100, v => { b.skew = Math.min(1, Math.max(0, v / 100)); }]],
       [T.GEAR]: () => [['Teeth', b.teeth, v => { b.teeth = Math.max(6, Math.round(v)); }], ['Module (mm)', b.module, v => { b.module = v; }]],
       [T.RAIL]: () => [len('Length', b.w, v => { b.w = v; }), len('Diameter', b.h, v => { b.h = v; })],
       [T.RACK]: () => [len('Length', b.w, v => { b.w = v; }), len('Height', b.h, v => { b.h = v; }), ['Module (mm)', b.module, v => { b.module = v; }]],
@@ -654,7 +656,7 @@ class App {
     const inputs = fields.map(([name, value]) => { const i = input(name === 'Teeth' ? String(Math.round(value)) : fmtTrim(value)); box.append(fieldRow(name, i)); return i; });
     if (b.type === T.GEAR) box.append(el('div', { class: 'dlg-note', text: 'Pitch radius = module × teeth ÷ 2' }));
     const apply = () => {
-      fields.forEach((f, i) => { const v = Calc.eval(inputs[i].value); if (v != null && v > 0) f[2](v); });
+      fields.forEach((f, i) => { const v = Calc.eval(inputs[i].value); if (v != null && (v > 0 || (b.type === T.TRI && i === 2 && v >= 0))) f[2](v); });
       this.s.rebuildJointsOf(b); this.view.commitEdit(); this.syncSel();
     };
     inputs.forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { d.close(); apply(); } }));

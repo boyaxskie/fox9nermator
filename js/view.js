@@ -21,7 +21,7 @@ export const Tool = Object.freeze({
 });
 export const TOOLS = [Tool.MOVE, Tool.PIN, Tool.SLIDE, Tool.SLOT, Tool.MESH, Tool.BELT, Tool.WELD, Tool.CUT, Tool.CORNER, Tool.LOCK, Tool.TRACE, Tool.MEASURE, Tool.DELETE];
 
-const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5 };
+const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6 };
 
 const C = {
   bg: '#14171C', minor: '#1E232A', major: '#2B323B', axis: '#46505C', gridText: '#6B7683',
@@ -160,7 +160,7 @@ export class SimView {
     const p = this.pending;
     switch (this._tool) {
       case Tool.MOVE: return 'Drag parts. Selected part: drag the green dot to rotate it.';
-      case Tool.PIN: return 'Tap where 2 parts overlap to pin them. Tap a single part to choose pinning it to the ground ⏚.';
+      case Tool.PIN: return 'Tap where parts overlap to pin them (3 or more stacked: one pin through all). Tap a single part to choose pinning it to the ground ⏚.';
       case Tool.SLIDE: return p == null ? 'Tap the part that will slide.' : `Now tap the rail (or a rectangle) for ${p.name}.`;
       case Tool.SLOT: return p == null ? 'Tap the END (or point) of the part that should ride along a surface.' : 'Now tap the surface it rides on (tap near the top or bottom edge).';
       case Tool.BELT: return p == null ? 'Tap a gear (sprocket), pulley or disc.' : 'Now tap the other wheel for the belt/chain.';
@@ -288,6 +288,7 @@ export class SimView {
       case BodyType.GEAR: return this.gearPath(b.teeth, b.module);
       case BodyType.PULLEY: case BodyType.DISC: p.arc(0, 0, b.w / 2, 0, 2 * PI); return p;
       case BodyType.OVAL: p.ellipse(0, 0, b.w / 2, b.h / 2, 0, 0, 2 * PI); return p;
+      case BodyType.ANGLE: case BodyType.TRI: { const q = b.polyPts(); p.moveTo(q[0].x, q[0].y); for (const v of q.slice(1)) p.lineTo(v.x, v.y); p.closePath(); return p; }
       case BodyType.RAIL: { const hw = b.w / 2, bh = b.railBlockH() / 2; p.rect(-hw - 15, -bh, b.w + 30, 2 * bh); return p; }
       case BodyType.RACK: return this.rackPath(b);
     }
@@ -351,6 +352,12 @@ export class SimView {
         fill(C.tubeIn); c.fillRect(-hw, -bore, b.w, 2 * bore);
         edge(); if (!merged) c.strokeRect(-hw, -hh, b.w, b.h);
         if (on) { c.strokeStyle = C.glow; c.lineWidth = this.px(3); c.strokeRect(-hw - this.px(2), -hh - this.px(2), b.w + this.px(4), b.h + this.px(4)); }
+        break;
+      }
+      case BodyType.ANGLE: case BodyType.TRI: {
+        outline = this.outlineOf(b);
+        fill(tint ?? C.rect); c.fill(outline);
+        if (!merged) { edge(); c.stroke(outline); }
         break;
       }
       case BodyType.OVAL: {
@@ -469,6 +476,8 @@ export class SimView {
       case BodyType.GEAR: return b.pitchR() * 0.5;
       case BodyType.PULLEY: case BodyType.DISC: return b.w * 0.25;
       case BodyType.RAIL: return b.h;
+      case BodyType.ANGLE: return min(b.wall, b.w, b.h);
+      case BodyType.TRI: return min(b.w, b.h) * 0.3;
       default: return min(b.w, b.h);
     }
   }
@@ -738,6 +747,7 @@ export class SimView {
       case BodyType.RECT: return C.rect; case BodyType.TUBE: return C.tube; case BodyType.GEAR: return C.gear;
       case BodyType.PULLEY: return C.pulley; case BodyType.DISC: return b.plain ? C.plain : C.disc; case BodyType.RAIL: return C.rail;
       case BodyType.OVAL: return C.plain;
+      case BodyType.ANGLE: case BodyType.TRI: return C.rect;
       case BodyType.RACK: return C.rack; case BodyType.SOLENOID: return C.block;
     }
     return C.rect;
@@ -989,13 +999,47 @@ export class SimView {
   }
   // pin 2 parts right where they are now: nothing is moved to make holes line up (positions you measured / typed stay).
   // The pin goes to a hole / snap point near the finger only if that point lies inside BOTH parts, else exactly under the finger.
-  snapTogether(w, top, under) {
+  snapTogether(w, ...parts) {
     let best = w, bestD = 16 / this.scale;
-    for (const b of [top, under]) for (const sp of b.snapPoints()) {
+    for (const b of parts) for (const sp of b.snapPoints()) {
       const p = b.toWorld(sp.x, sp.y), d = hypot(p.x - w.x, p.y - w.y);
-      if (d < bestD && top.contains(p.x, p.y, 0) && under.contains(p.x, p.y, 0)) { bestD = d; best = p; }
+      if (d < bestD && parts.every(q => q.contains(p.x, p.y, 0))) { bestD = d; best = p; }
     }
     return best;
+  }
+  // ---------- moving a pin: press on a pin (Move tool) and drag it; the parts stay where they are ----------
+  // every pin on that spot moves together (one bolt through 3+ parts); it can only go where all its parts are
+  grabPin(px, py) {
+    let best = null, bestD = 16;
+    for (const j of this.s.joints) if (j.kind === JointKind.PIN) {
+      const p = this.s.jointWorldPoint(j); if (!p) continue;
+      const d = hypot(this.sx(p.x) - px, this.sy(p.y) - py);
+      if (d < bestD) { bestD = d; best = j; }
+    }
+    if (!best) return false;
+    const p0 = this.s.jointWorldPoint(best);
+    const bolt = this.s.joints.filter(j => j.kind === JointKind.PIN && hypot(this.s.jointWorldPoint(j).x - p0.x, this.s.jointWorldPoint(j).y - p0.y) < 0.01);
+    const parts = [...new Set(bolt.flatMap(j => [j.a, j.b]).filter(id => id >= 0))].map(id => this.s.byId(id));
+        this.pinDrag = { bolt, parts };
+    return true;
+  }
+  dragPin(w) {
+    const { bolt, parts } = this.pinDrag;
+    const p = this.snapTogether(w, ...parts);
+    if (!parts.every(b => b.contains(p.x, p.y, 0))) { this.status('The pin has to stay where all its parts are.'); return; }
+    for (const j of bolt) {
+      const A = this.s.byId(j.a), la = A.toLocal(p.x, p.y); j.ax = la.x; j.ay = la.y;
+      if (j.b >= 0) { const lb = this.s.byId(j.b).toLocal(p.x, p.y); j.bx = lb.x; j.by = lb.y; } else { j.bx = p.x; j.by = p.y; }
+    }
+    this.pinInfo(p);
+    this.liveChange();
+  }
+  // where the pin sits on each part: from the part's end along its length, and from its center line
+  pinInfo(p) {
+    const pd = this.pinDrag; if (!pd) return;
+    p ??= this.s.jointWorldPoint(pd.bolt[0]);
+    const f = (v) => String(+Units.toUser(v).toFixed(Units.inch ? 3 : 1));
+    this.status('Pin: ' + pd.parts.map(b => { const l = b.toLocal(p.x, p.y); return `${b.name} ${f(l.x + b.w / 2)} from its left end${abs(l.y) > 0.05 ? `, ${f(l.y)} off center` : ''}`; }).join(' · ') + ` ${Units.label}. Drag the pin to move it.`);
   }
   jointNear(px, py) {
     let best = null, bestD = 18;
@@ -1048,6 +1092,9 @@ export class SimView {
         this.drag = Drag.ROTATE;
         this.rotOff = atan2(w.y - sel.y, w.x - sel.x) - sel.a;
         this.ignore = Collision.overlappingPairs(this.s);
+      } else if (this.grabPin(x, y)) {
+        this.stopMotor();
+        this.drag = Drag.PIN;
       } else {
         const b = this.hitAll(w)[0];
         if (b) {
@@ -1083,6 +1130,7 @@ export class SimView {
         sel.x += w.x - pw.x; sel.y += w.y - pw.y; this.lastX = x; this.lastY = y;
         Solver.solve(this.s, null); this.liveChange();
       } break;
+      case Drag.PIN: this.dragPin(w); break;
       case Drag.PAN: this.ox += x - this.lastX; this.oy += y - this.lastY; this.lastX = x; this.lastY = y; this.invalidate(); break;
     }
   }
@@ -1106,7 +1154,8 @@ export class SimView {
       if (dbl && this.hitAll(this.world(x, y)).length === 0 && this._tool === Tool.MOVE) { this.fit(); this.lastTapT = 0; }
       else this.onTap(x, y, was);
     }
-    if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED)) this.onCommit?.();
+    if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED || was === Drag.PIN)) this.onCommit?.();
+    if (was === Drag.PIN && !this.moved) this.pinInfo();
     this.moved = false;
     this.invalidate();
     this.ensureSprings();
@@ -1172,6 +1221,19 @@ export class SimView {
       case Tool.PIN: {
         if (hits.length === 0) { this.status('Nothing here. Tap on a part.'); return; }
         const top = hits[0], under = hits[1] ?? null;
+        // 3 or more parts stacked here: one bolt through all of them (or only the top 2)
+        const stack = [...new Set(hits)];
+        if (stack.length >= 3 && this.onChoose) {
+          const pinAll = () => {
+            const p = this.snapTogether(w, ...stack);
+            for (let k = 0; k + 1 < stack.length; k++) s.pin(p, stack[k], stack[k + 1]);
+            this.status(`Pinned ${stack.length} parts with one bolt: ${stack.map(b => b.name).join(' + ')}.`);
+            this.done(); this.invalidate();
+          };
+          const pinTwo = () => { s.pin(this.snapTogether(w, top, under), top, under); this.status(`Pinned ${top.name} + ${under.name}.`); this.done(); this.invalidate(); };
+          this.onChoose(`${stack.length} parts are stacked here`, [`📌 One pin through all ${stack.length}: ${stack.map(b => b.name).join(' + ')}`, `Only the top 2: ${top.name} + ${under.name}`], i => (i === 0 ? pinAll() : pinTwo()));
+          break;
+        }
         if (under) {
           s.pin(this.snapTogether(w, top, under), top, under);
           this.status(`Pinned ${top.name} + ${under.name}.`);
@@ -1485,6 +1547,8 @@ export class SimView {
       case BodyType.GEAR: return PI * b.pitchR() * b.pitchR();
       case BodyType.PULLEY: case BodyType.DISC: return PI * b.w * b.w / 4;
       case BodyType.OVAL: return PI * b.w * b.h / 4;
+      case BodyType.ANGLE: { const t = Math.min(b.wall, b.w, b.h); return t * (b.w + b.h - t); }
+      case BodyType.TRI: return b.w * b.h / 2;
       default: return b.w * b.h;
     }
   }
@@ -1511,6 +1575,16 @@ export class SimView {
       if (mb && mech.includes(mb)) continue;
       const loose = free.filter(b => !b.strong);
       if (!loose.some(b => !b.noGravity)) continue;
+      // nothing locked and no ⏚ ground pin: the whole set just drops together, so nothing can swing. Say so once.
+      const ids = new Set(mech.map(b => b.id));
+      if (!mech.some(b => b.fixed) && !this.s.joints.some(j => j.b < 0 && ids.has(j.a))) {
+        const key = [...ids].sort((p, q) => p - q).join(',');
+        if (!(this.gWarned ??= new Set()).has(key)) {
+          this.gWarned.add(key);
+          const names = mech.slice(0, 3).map(b => b.name).join(' + ') + (mech.length > 3 ? ' …' : '');
+          this.post(() => this.status(`${names} fall together: nothing holds them, so nothing can swing. Lock the post (select it → Lock) or pin it to the ground ⏚, then the pinned part swings like a pendulum.`));
+        }
+      }
       // enough sub-steps that a falling part moves ≤ 1 mm per step
       let vmax = 0; for (const b of loose) { const v = this.gVel.get(b.id); if (v) vmax = max(vmax, hypot(v[0], v[1])); }
       const n = max(this.subSteps, this.subCount(vmax * dt + 0.5 * G * dt * dt));
@@ -1536,7 +1610,8 @@ export class SimView {
       const start = this.snapshot();
       const before = new Map(s.bodies.map(b => [b.id, [b.x, b.y, b.a]]));
       Solver.solveMulti(s, drivesAt(1), 10);
-      if (Collision.hasNew(s, this.ignore) && !this.pushFree(null, before)) {
+      if (Collision.hasNew(s, this.ignore) && !this.pushFree(null, before) && !this.restStep(start, heavy, drivesAt)) {
+        this.restore(start); Solver.solveMulti(s, drivesAt(1), 10);
         let lo = 0, hi = 1, good = start;
         for (let k = 0; k < 7; k++) {
           const mid = (lo + hi) / 2;
@@ -1560,6 +1635,23 @@ export class SimView {
     return moved;
   }
 
+  // a part that bumps into something rests on it for this step (held where it was), so the parts pinned to it
+  // can still swing / fall: e.g. a post standing on a locked floor with a bar pinned on top = pendulum
+  restStep(start, heavy, drivesAt) {
+    const s = this.s, rest = new Set();
+    for (let k = 0; k < 4; k++) {
+      let added = false;
+      for (const c of Collision.newContacts(s, this.ignore)) for (const b of [c.a, c.b]) if (!b.fixed && !rest.has(b)) { for (const m of s.weldGroupOf(b)) rest.add(m); added = true; }
+      if (!added) return false;
+      this.restore(start);
+      const drives = drivesAt(1).filter((_, i) => !rest.has(heavy[i]));
+      if (!drives.length) return false;
+      for (const b of rest) b.fixed = true;
+      try { Solver.solveMulti(s, drives, 10); } finally { for (const b of rest) b.fixed = false; }
+      if (!Collision.hasNew(s, this.ignore)) { for (const b of rest) this.gVel.set(b.id, [0, 0]); return true; }
+    }
+    return false;
+  }
   subCount(dist) { return clamp(Math.ceil(dist / 1.0), 1, 60); }
 
   springStep(j, dt, now) {

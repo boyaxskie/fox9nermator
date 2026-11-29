@@ -86,7 +86,7 @@ function makeEnum(enumName, defs) {
 export const BodyType = makeEnum('BodyType', [
   ['RECT', { label: 'Rect' }], ['GEAR', { label: 'Gear' }], ['RAIL', { label: 'Rail' }], ['RACK', { label: 'Rack' }],
   ['TUBE', { label: 'Tube' }], ['PULLEY', { label: 'Pulley' }], ['SOLENOID', { label: 'Solenoid' }], ['DISC', { label: 'Disc' }],
-  ['OVAL', { label: 'Oval' }],
+  ['OVAL', { label: 'Oval' }], ['ANGLE', { label: 'Angle' }], ['TRI', { label: 'Triangle' }],
 ]);
 
 export const JointKind = makeEnum('JointKind', [
@@ -107,7 +107,8 @@ export class Body {
     this.teeth = 20;       // GEAR
     this.module = 2.0;     // GEAR, RACK
     this.fixed = false;
-    this.wall = 2.0;       // TUBE wall thickness
+    this.wall = 2.0;       // TUBE wall thickness, ANGLE bar thickness
+    this.skew = 0.5;       // TRI: where the top corner sits over the base (0 = above the left end = right angle, 0.5 = middle)
     this.noGravity = false;   // true = this part ignores gravity (floats)
     this.strong = false;      // true = holds its position like an actuator: can't be pushed back
     this.pitch = 0;           // lead screw: mm the nut travels per turn (0 = plain rail / bar)
@@ -146,10 +147,27 @@ export class Body {
     return new P2(dx * c + dy * s, -dx * s + dy * c);
   }
 
+  // corners of an angle bar (L) or triangle, local mm, counter-clockwise. Angle: outer corner bottom-left, legs w (along x) and h (along y)
+  polyPts() {
+    const hw = this.w / 2, hh = this.h / 2;
+    if (this.type === BodyType.TRI) return [new P2(-hw, -hh), new P2(hw, -hh), new P2(-hw + this.skew * this.w, hh)];
+    const t = Math.min(this.wall, this.w, this.h);
+    return [new P2(-hw, -hh), new P2(hw, -hh), new P2(hw, -hh + t), new P2(-hw + t, -hh + t), new P2(-hw + t, hh), new P2(-hw, hh)];
+  }
+
   contains(wx, wy, tol) {
     const l = this.toLocal(wx, wy);
     const w = this.w; const h = this.h;
     switch (this.type) {
+      case BodyType.ANGLE: {
+        const t = Math.min(this.wall, w, h), x0 = -w / 2 - tol, y0 = -h / 2 - tol;
+        return (l.x >= x0 && l.x <= w / 2 + tol && l.y >= y0 && l.y <= -h / 2 + t + tol) || (l.x >= x0 && l.x <= -w / 2 + t + tol && l.y >= y0 && l.y <= h / 2 + tol);
+      }
+      case BodyType.TRI: {
+        const q = this.polyPts(); let inside = true;
+        for (let i = 0; i < 3; i++) { const a = q[i], b = q[(i + 1) % 3], ex = b.x - a.x, ey = b.y - a.y, L = Math.hypot(ex, ey) || 1; if ((ex * (l.y - a.y) - ey * (l.x - a.x)) / L < -tol) inside = false; }
+        return inside;
+      }
       case BodyType.RECT: case BodyType.TUBE: case BodyType.SOLENOID:
         return Math.abs(l.x) <= w / 2 + tol && Math.abs(l.y) <= h / 2 + tol;
       case BodyType.GEAR:
@@ -176,6 +194,10 @@ export class Body {
   snapPoints() {
     const w = this.w; const h = this.h;
     switch (this.type) {
+      // angle: the corner + both leg ends, on the middle of the metal
+      case BodyType.ANGLE: { const t = Math.min(this.wall, w, h) / 2; return [new P2(-w / 2 + t, -h / 2 + t), new P2(w / 2 - t, -h / 2 + t), new P2(-w / 2 + t, h / 2 - t)]; }
+      // triangle: the center + each corner moved 25% toward the center
+      case BodyType.TRI: { const q = this.polyPts(), cx = (q[0].x + q[1].x + q[2].x) / 3, cy = (q[0].y + q[1].y + q[2].y) / 3; return [new P2(cx, cy), ...q.map(p => new P2(p.x + (cx - p.x) * 0.25, p.y + (cy - p.y) * 0.25))]; }
       // end holes sit along the LONG side, half the short side in from each end
       case BodyType.RECT: case BodyType.TUBE: case BodyType.SOLENOID:
         if (w / 2 - h / 2 > 0.5) return [new P2(0.0, 0.0), new P2(-(w / 2 - h / 2), 0.0), new P2(w / 2 - h / 2, 0.0)];
@@ -206,7 +228,7 @@ export class Body {
   // half size across local X (used to rest a part on top of another)
   sideHalf() {
     switch (this.type) {
-      case BodyType.RECT: case BodyType.TUBE: case BodyType.SOLENOID: return this.h / 2;
+      case BodyType.RECT: case BodyType.TUBE: case BodyType.SOLENOID: case BodyType.ANGLE: case BodyType.TRI: return this.h / 2;
       case BodyType.GEAR: return this.outerR();
       case BodyType.PULLEY: case BodyType.DISC: return this.w / 2;
       case BodyType.OVAL: return this.h / 2;
@@ -219,7 +241,7 @@ export class Body {
   // half length along local X (used for slide travel limits)
   halfLen() {
     switch (this.type) {
-      case BodyType.RECT: case BodyType.RACK: case BodyType.TUBE: case BodyType.SOLENOID: return this.w / 2;
+      case BodyType.RECT: case BodyType.RACK: case BodyType.TUBE: case BodyType.SOLENOID: case BodyType.ANGLE: case BodyType.TRI: return this.w / 2;
       case BodyType.GEAR: return this.outerR();
       case BodyType.PULLEY: case BodyType.DISC: return this.w / 2;
       case BodyType.OVAL: return this.w / 2;
@@ -231,7 +253,7 @@ export class Body {
   boundR() {
     const w = this.w; const h = this.h;
     switch (this.type) {
-      case BodyType.RECT: case BodyType.TUBE: case BodyType.SOLENOID: return Math.hypot(w / 2, h / 2);
+      case BodyType.RECT: case BodyType.TUBE: case BodyType.SOLENOID: case BodyType.ANGLE: case BodyType.TRI: return Math.hypot(w / 2, h / 2);
       case BodyType.GEAR: return this.outerR();
       case BodyType.PULLEY: case BodyType.DISC: return w / 2;
       case BodyType.OVAL: return Math.max(w, h) / 2;
@@ -428,6 +450,8 @@ export class Scene {
       case BodyType.PULLEY: b.w = 40.0; b.h = 40.0; break;
       case BodyType.DISC: b.w = 120.0; b.h = 120.0; break;
       case BodyType.OVAL: b.w = 60.0; b.h = 30.0; break;
+      case BodyType.ANGLE: b.w = 60.0; b.h = 60.0; b.wall = 5.0; break;
+      case BodyType.TRI: b.w = 80.0; b.h = 60.0; b.skew = 0.5; break;
     }
     this.bodies.push(b);
     return b;
@@ -977,6 +1001,7 @@ export class Scene {
       ...((b.plane || 1) !== 1 ? { plane: b.plane } : {}),
       ...(b.pitch > 0 ? { pitch: num(b.pitch) } : {}),
       stroke: num(b.stroke), push: b.pushType,
+      ...(b.type === BodyType.TRI ? { skew: num(b.skew) } : {}),
       wall: num(b.wall),
       ...(b.plain ? { plain: true } : {}),
       ...(b.cut ? { cut: b.cut } : {}),
@@ -1022,6 +1047,7 @@ export class Scene {
         b.stroke = optDouble(bo, 'stroke', 10.0);
         b.pushType = optBoolean(bo, 'push', false);
         b.wall = optDouble(bo, 'wall', 2.0);
+        b.skew = optDouble(bo, 'skew', 0.5);
         b.plain = optBoolean(bo, 'plain', false);
         b.cut = [0, 1, 2, 3].includes(bo.cut) ? bo.cut : 0;
         b.via = Number.isInteger(bo.via) ? bo.via : 0;

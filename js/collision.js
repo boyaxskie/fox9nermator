@@ -1,5 +1,5 @@
 // Port of Collision.kt
-import { P2, BodyType, coerceIn } from './model.js';
+import { P2, BodyType, JointKind, coerceIn } from './model.js';
 
 // Simple 2D shapes per part: circle (gears) or convex polygons (everything else).
 // pts = flat [x0, y0, x1, y1, ...] array
@@ -106,6 +106,13 @@ function key(a, b) { return Math.min(a, b) * 1000000 + Math.max(a, b); }
 function exempt(s) {
   const e = new Set();
   for (const j of s.joints) if (j.b >= 0) e.add(key(j.a, j.b));
+  // one bolt through 3+ parts (pins on the same spot of a part): every part on that bolt is joined to every other
+  const bolts = new Map();          // "part@x,y" → ids of the parts on that bolt
+  const at = (id, x, y) => `${id}@${Math.round(x * 100)},${Math.round(y * 100)}`;
+  for (const j of s.joints) if (j.kind === JointKind.PIN && j.b >= 0) {
+    for (const [k, other] of [[at(j.a, j.ax, j.ay), j.b], [at(j.b, j.bx, j.by), j.a]]) { if (!bolts.has(k)) bolts.set(k, new Set()); bolts.get(k).add(other); }
+  }
+  for (const ids of bolts.values()) if (ids.size > 1) { const l = [...ids]; for (let i = 0; i < l.length; i++) for (let k = i + 1; k < l.length; k++) e.add(key(l[i], l[k])); }
   return e;
 }
 
@@ -326,6 +333,14 @@ export const Collision = {
         return [new Shape(true, b.x, b.y, b.w / 2, [])];
       case BodyType.OVAL:
         return [ovalPoly(b)];
+      case BodyType.ANGLE: {
+        const t = Math.min(b.wall, b.w, b.h), hw = b.w / 2, hh = b.h / 2;
+        return [box(b, -hw, -hh, hw, -hh + t), box(b, -hw, -hh, -hw + t, hh)];
+      }
+      case BodyType.TRI: {
+        const p = []; for (const q of b.polyPts()) { const w = b.toWorld(q.x, q.y); p.push(w.x, w.y); }
+        return [new Shape(false, 0.0, 0.0, 0.0, p)];
+      }
       case BodyType.RAIL: {
         const bh = b.railBlockH() / 2;
         return [

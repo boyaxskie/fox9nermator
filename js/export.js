@@ -154,6 +154,7 @@ export const Exporter = {
       case BodyType.GEAR: return gearPts(b.teeth, b.module);
       case BodyType.PULLEY: case BodyType.DISC: return Exporter.circlePts(b.w / 2);
       case BodyType.OVAL: return Exporter.circlePts(1).map((p) => new P2(p.x * b.w / 2, p.y * b.h / 2));
+      case BodyType.ANGLE: case BodyType.TRI: return b.polyPts();
       case BodyType.RACK: return rackPts(b);
       case BodyType.RAIL: return rectPts(b.w, b.h);
     }
