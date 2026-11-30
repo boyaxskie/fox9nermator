@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.5.1';
+export const VERSION = '1.5.2';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -247,6 +247,7 @@ class App {
       B('Back', () => this.withSel(b => { this.s.toBack(b); this.view.commitEdit(); this.say(`${b.name} is drawn at the back. It still bumps into parts on its plane: use Plane to let it pass them.`); })),
       B('Size', () => this.withSel(b => this.showSize(b))),
       B('↔ Fit', () => this.withSel(b => this.askFit(b))),
+      B('⇥ Edge to guide', () => this.withSel(b => this.askEdge([b]))),
       B('◠ Fillet', () => this.withSel(b => this.askRound(b))),
       B('⭐ Save part', () => this.withSel(b => this.savePart(b))),
       B('⧉ Duplicate', () => this.withSel(b => { const n = this.s.duplicate(b); this.setTool(Tool.MOVE); this.view.select(n); this.view.commitEdit(); this.say(`${n.name} is a copy of ${b.name}${this.s.weldGroupOf(b).length > 1 ? ' (with everything welded to it)' : ''}. Drag it into place.`); })),
@@ -302,6 +303,7 @@ class App {
         B('⧉ Copy all', () => { const ms = this.view.groupMembers(); if (!ms.length) return; const cs = this.s.duplicateGroup(ms); this.view.setMulti(cs.map(b => b.id)); this.view.commitEdit(); this.say(`${cs.length} parts copied with their pins. The copies are chosen now: drag them into place.`); }),
         this.grpLock,
         B('🗑 Delete all', () => { const ms = this.view.groupMembers(); if (!ms.length) return; this.confirm(`Delete these ${ms.length} parts and their joints?`, () => { for (const b of ms) this.s.remove(b); this.view.setMulti([]); this.view.select(null); this.view.commitEdit(); this.say(`${ms.length} parts deleted. Undo brings them back.`); }); }),
+        B('⇥ Edge to guide', () => { const ids = [...this.view.multi]; const ps = ids.map(id => this.s.byId(id)).filter(Boolean); if (ps.length) this.askEdge(ps); }),
         B('✖ Clear', () => { this.view.setMulti([]); this.say('Nothing chosen. Tap parts or drag a box.'); })),
       el('div', { class: 'row' },
         this.repeatBtn('◀', gmv(() => -stepMm(), z)), this.repeatBtn('▶', gmv(stepMm, z)), this.repeatBtn('▼', gmv(z, () => -stepMm())), this.repeatBtn('▲', gmv(z, stepMm)),
@@ -763,6 +765,42 @@ class App {
     this.s.rebuildJointsOf(b); this.view.commitEdit(); this.syncSel();
     const L = (v) => fmtTrim(+Units.toUser(v).toFixed(3));
     this.say(`${b.name} fitted: ${[gx && d.xKey ? `length along X ${L(Math.abs(gx[1].at - gx[0].at))}` : '', gy && d.yKey ? `along Y ${L(Math.abs(gy[1].at - gy[0].at))}` : ''].filter(Boolean).join(', ')} ${Units.label}.`);
+  }
+  // ⇥ Edge to guide: a part's left / right / top / bottom edge or its center goes exactly onto a guide (only its position changes)
+  partBox(b) {
+    const ms = this.s.weldGroupOf(b);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const m of ms) for (const q of Exporter.outlinePts(m)) { const p = m.toWorld(q.x, q.y); x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    return { x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+  }
+  askEdge(parts) {
+    const gs = this.s.guides;
+    if (!gs.length) { this.say('Add a guide line first (+ Guide), then ⇥ Edge to guide puts an edge exactly on it.'); return; }
+    const L = (v) => fmtTrim(+Units.toUser(v).toFixed(3));
+    const one = parts.length === 1 ? parts[0] : null;
+    const opts = [];
+    for (const g of gs) {
+      const sides = g.v ? [['⇤ Left edge', 'x0'], ['⇥ Right edge', 'x1'], ['┼ Center', 'cx']] : [['⤒ Top edge', 'y1'], ['⤓ Bottom edge', 'y0'], ['┼ Center', 'cy']];
+      for (const [name, key] of sides) {
+        const how = one ? (() => { const d = g.at - this.partBox(one)[key]; return Math.abs(d) < 1e-6 ? ' (already there)' : ` (moves ${L(Math.abs(d))} ${Units.label} ${g.v ? (d > 0 ? 'right' : 'left') : (d > 0 ? 'up' : 'down')})`; })() : '';
+        opts.push({ text: `${name} → G${g.id} ${g.v ? '│' : '─'}${how}`, g, key });
+      }
+    }
+    const go = (o) => {
+      const moved = [], short = [];
+      for (const b of parts) {
+        if (this.view.isLocked(b)) { short.push(`${b.name} (locked)`); continue; }
+        const d = o.g.at - this.partBox(b)[o.key];
+        if (Math.abs(d) < 1e-9) { moved.push(b.name); continue; }
+        this.view.nudge(b, o.g.v ? d : 0, o.g.v ? 0 : d, 0);
+        const left = o.g.at - this.partBox(b)[o.key];
+        if (Math.abs(left) > 0.01) short.push(`${b.name} (${L(Math.abs(left))} ${Units.label} short: blocked or held by a joint)`); else moved.push(b.name);
+      }
+      this.view.commitEdit(); this.syncSel(); this.syncGroup();
+      const what = o.text.split(' → ')[0].replace(/^\S+ /, '').toLowerCase();
+      this.say(`${moved.length ? `${moved.join(', ')}: ${what} on G${o.g.id}.` : ''}${short.length ? ` Not exact: ${short.join(', ')}.` : ''}`.trim());
+    };
+    Dialog.open({ title: one ? `${one.name}: put on a guide` : `${parts.length} parts: each one onto a guide`, items: opts.map(o => o.text), onItem: i => go(opts[i]), buttons: [{ text: 'Cancel' }] });
   }
   askFit(b) {
     const d = this.fitDims(b);
