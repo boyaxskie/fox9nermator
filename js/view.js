@@ -1,7 +1,7 @@
 // fox9nerMator web — the drawing canvas: draws parts, handles touch / mouse, runs Play, springs, gravity.
 // Port of SimView.kt. World units are mm, world Y points up. Screen units are CSS pixels.
 
-import { P2, BodyType, JointKind, MK, wrapPi } from './model.js';
+import { P2, BodyType, JointKind, MK, wrapPi, Anchor } from './model.js';
 import { Drive, Solver } from './solver.js';
 import { Collision } from './collision.js';
 import { MeasureCalc } from './measure.js';
@@ -21,7 +21,7 @@ export const Tool = Object.freeze({
 });
 export const TOOLS = [Tool.MOVE, Tool.PIN, Tool.SLIDE, Tool.SLOT, Tool.MESH, Tool.BELT, Tool.WELD, Tool.CUT, Tool.CORNER, Tool.LOCK, Tool.TRACE, Tool.MEASURE, Tool.DELETE];
 
-const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6, GUIDE: 7 };
+const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6, GUIDE: 7, MDOT: 8 };
 
 const C = {
   bg: '#14171C', minor: '#1E232A', major: '#2B323B', axis: '#46505C', gridText: '#6B7683',
@@ -259,21 +259,40 @@ export class SimView {
   num(v) { const r = Math.round(v * 1000) / 1000; return r === floor(r) ? String(Math.round(r)) : String(r); }
 
   // ---------- guide lines (vertical / horizontal): drag one to move it, tap it to type its spot or delete it; parts and pins snap to them ----------
+  guideLabel(g) {
+    const u = (v) => `${this.num(Units.toUser(v))}${Units.inch ? ' in' : ''}`;
+    if (g.ref != null) { const r = this.s.guideById(g.ref); if (r) return `G${g.id} · ${g.off >= 0 ? '+' : '−'}${u(Math.abs(g.off))} from G${r.id}`; }
+    return `G${g.id} · ${g.v ? 'X' : 'Y'} ${u(g.at)}`;
+  }
   drawGuides(c) {
     const gs = this.s.guides; if (!gs?.length) return;
+    this.s.updateGuides();
     c.save(); c.setLineDash([8, 5]); c.lineWidth = 1.5; c.font = 'bold 11px system-ui, sans-serif';
+    let vi = 0, hi = 0;
     for (const g of gs) {
       const on = g === this.guideHot;
-      c.strokeStyle = on ? '#7FFFD4' : 'rgba(0,229,255,0.85)';
+      c.strokeStyle = on ? '#7FFFD4' : 'rgba(0,229,255,0.85)'; c.setLineDash([8, 5]); c.lineWidth = 1.5;
       c.beginPath();
       if (g.v) { const x = Math.round(this.sx(g.at)) + 0.5; c.moveTo(x, 0); c.lineTo(x, this.height); }
       else { const y = Math.round(this.sy(g.at)) + 0.5; c.moveTo(0, y); c.lineTo(this.width, y); }
       c.stroke();
-      const t = `${g.v ? 'X' : 'Y'} ${this.num(Units.toUser(g.at))}${Units.inch ? ' in' : ''}`;
-      const tw = c.measureText(t).width + 8;
-      const [lx, ly] = g.v ? [this.sx(g.at) + 4, 16] : [this.width - tw - 4, this.sy(g.at) - 6];
+      const t = this.guideLabel(g), tw = c.measureText(t).width + 8;
+      const [lx, ly] = g.v ? [Math.min(this.width - tw - 2, this.sx(g.at) + 4), 16 + 18 * (vi++ % 3)] : [this.width - tw - 4, this.sy(g.at) - 6 - 0 * hi++];
       c.fillStyle = 'rgba(20,23,28,0.85)'; c.fillRect(lx - 2, ly - 12, tw, 16);
       c.fillStyle = '#00E5FF'; c.fillText(t, lx + 2, ly);
+      // measured from another guide: a dimension arrow between the two lines
+      const r = g.ref != null ? this.s.guideById(g.ref) : null;
+      if (r) {
+        c.setLineDash([]); c.strokeStyle = '#00E5FF'; c.fillStyle = '#00E5FF'; c.lineWidth = 1;
+        const val = `${this.num(Units.toUser(Math.abs(g.off)))}${Units.inch ? ' in' : ''}`;
+        const arrow = (x1, y1, x2, y2) => {
+          c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+          const a = atan2(y2 - y1, x2 - x1);
+          for (const [x, y, d] of [[x2, y2, a], [x1, y1, a + PI]]) { c.beginPath(); c.moveTo(x, y); c.lineTo(x - 8 * cos(d - 0.4), y - 8 * sin(d - 0.4)); c.lineTo(x - 8 * cos(d + 0.4), y - 8 * sin(d + 0.4)); c.closePath(); c.fill(); }
+        };
+        if (g.v) { const y = 74 + 16 * (g.id % 3), x1 = this.sx(r.at), x2 = this.sx(g.at); arrow(x1, y, x2, y); const tx = (x1 + x2) / 2, w2 = c.measureText(val).width; c.fillStyle = 'rgba(20,23,28,0.9)'; c.fillRect(tx - w2 / 2 - 4, y - 9, w2 + 8, 16); c.fillStyle = '#00E5FF'; c.fillText(val, tx - w2 / 2, y + 4); }
+        else { const x = 40 + 16 * (g.id % 3), y1 = this.sy(r.at), y2 = this.sy(g.at); arrow(x, y1, x, y2); const ty = (y1 + y2) / 2, w2 = c.measureText(val).width; c.fillStyle = 'rgba(20,23,28,0.9)'; c.fillRect(x - 4, ty - 9, w2 + 8, 16); c.fillStyle = '#00E5FF'; c.fillText(val, x, ty + 4); }
+      }
     }
     c.restore();
   }
@@ -626,7 +645,35 @@ export class SimView {
     }
     return best;
   }
+  // a Measure dot tapped near a guide line rides on that guide; near a crossing of 2 guides it sits on the crossing
+  guideAnchor(w) {
+    const px = this.sx(w.x), py = this.sy(w.y), tol = 14;
+    const vs = (this.s.guides ?? []).filter(g => g.v && abs(this.sx(g.at) - px) < tol).sort((p, q) => abs(this.sx(p.at) - px) - abs(this.sx(q.at) - px));
+    const hs = (this.s.guides ?? []).filter(g => !g.v && abs(this.sy(g.at) - py) < tol).sort((p, q) => abs(this.sy(p.at) - py) - abs(this.sy(q.at) - py));
+    const g = vs[0] ?? hs[0]; if (!g) return null;
+    const a = new Anchor(-1, w.x, w.y); a.guide = g.id;
+    if (g.v) { a.lx = g.at; a.ly = hs[0] ? hs[0].at : w.y; } else { a.ly = g.at; a.lx = w.x; }
+    return a;
+  }
+  grabDot(px, py) {
+    for (const m of this.s.measures) for (const a of m.pts) if (a.guide != null) {
+      const p = this.s.anchorWorld(a); if (p && hypot(this.sx(p.x) - px, this.sy(p.y) - py) < 16) { this.dotDrag = { a, m }; return true; }
+    }
+    return false;
+  }
+  // slide a dot along its guide; it snaps onto a crossing guide when close
+  dragDot(w) {
+    const { a, m } = this.dotDrag, g = this.s.guideById(a.guide); if (!g) return;
+    let t = g.v ? w.y : w.x;
+    for (const q of this.s.guides) if (q.v !== g.v && abs(q.at - t) < 8 / this.scale) t = q.at;
+    if (g.v) a.ly = t; else a.lx = t;
+    MeasureCalc.update(this.s);
+    const ab = m.kind === MK.DIST ? MeasureCalc.distPts(this.s, m) : null;
+    if (ab) { const [p, q] = ab, dx = abs(q.x - p.x), dy = abs(q.y - p.y), u = (v) => String(+Units.toUser(v).toFixed(Units.inch ? 3 : 2)); this.status(`${m.name}: c ${u(hypot(dx, dy))} · a ${u(dx)} · b ${u(dy)} ${Units.inch ? 'in' : 'mm'} · ∠ ${(atan2(dy, dx) * 180 / PI).toFixed(1)}° from flat`); }
+    this.liveChange();
+  }
   anchorFor(w, hits) {
+    const ga = this.guideAnchor(w); if (ga) return ga;
     const sn = this.measureSnap(w);
     if (sn) return this.s.anchorAt(sn[0], sn[1]);
     return this.s.anchorAt(hits[0] ?? null, w);
@@ -1159,6 +1206,7 @@ export class SimView {
     this.drag = Drag.PAN;
     // right / middle mouse button always pans
     if (e.pointerType === 'mouse' && e.button !== 0) { this.invalidate(); return; }
+    if ((this._tool === Tool.MOVE || this._tool === Tool.MEASURE) && this.grabDot(x, y)) { this.drag = Drag.MDOT; this.invalidate(); return; }
     if (this._tool === Tool.MOVE) {
       const sel = this.selected, h = sel ? this.handleWorld(sel) : null;
       if (sel && h && !sel.fixed && hypot(this.sx(h.x) - x, this.sy(h.y) - y) < 26) {
@@ -1200,7 +1248,8 @@ export class SimView {
     const w = this.world(x, y), sel = this.selected;
     switch (this.drag) {
       case Drag.BODY: if (sel) { const sn = this.snapToGuides(sel, this.grabLx, this.grabLy, w); this.movePoint(sel, this.grabLx, this.grabLy, sn.w.x, sn.w.y, 12); this.guideSay(sel, sn.hit); this.liveChange(); } break;
-      case Drag.GUIDE: { const g = this.guideHot, step = Units.inch ? 25.4 / 100 : 0.5; g.at = Math.round((g.v ? w.x : w.y) / step) * step; this.status(`Guide ${g.v ? 'X' : 'Y'} = ${this.num(Units.toUser(g.at))} ${Units.inch ? 'in' : 'mm'}. Tap it to type a spot or delete it.`); this.invalidate(); } break;
+      case Drag.GUIDE: { const g = this.guideHot, step = Units.inch ? 25.4 / 100 : 0.5, at = Math.round((g.v ? w.x : w.y) / step) * step; const r = g.ref != null ? this.s.guideById(g.ref) : null; if (r) g.off = at - r.at; else g.at = at; this.s.updateGuides(); this.status(`${this.guideLabel(g)}. Tap it to type a spot or delete it.`); this.liveChange(); } break;
+      case Drag.MDOT: this.dragDot(w); break;
       case Drag.ROTATE: if (sel) { const raw = atan2(w.y - sel.y, w.x - sel.x) - this.rotOff; this.moveAngle(sel, sel.a + wrapPi(raw - sel.a), 12); this.liveChange(); } break;
       case Drag.FIXED: if (sel) {
         const pw = this.world(this.lastX, this.lastY);
@@ -1231,7 +1280,8 @@ export class SimView {
       if (dbl && this.hitAll(this.world(x, y)).length === 0 && this._tool === Tool.MOVE) { this.fit(); this.lastTapT = 0; }
       else this.onTap(x, y, was);
     }
-    if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED || was === Drag.PIN || was === Drag.GUIDE)) this.onCommit?.();
+    if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED || was === Drag.PIN || was === Drag.GUIDE || was === Drag.MDOT)) this.onCommit?.();
+    if (was === Drag.MDOT) this.dotDrag = null;
     if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (!this.moved && g) this.onGuide?.(g); }
     if (was === Drag.PIN && !this.moved) this.pinInfo();
     this.moved = false;

@@ -431,7 +431,8 @@ export class Scene {
     this.trace = [];
 
     this.measures = [];
-    this.guides = [];         // guide lines: { v: true = vertical (at x), false = horizontal (at y), at: mm }
+    this.guides = [];         // guide lines: { id, v: true = vertical (at x) / false = horizontal (at y), at: mm, ref: id of the guide it is measured from or null, off: mm from it }
+    this.nextGuide = 1;
     this.nextMeasure = 1;
   }
 
@@ -467,7 +468,28 @@ export class Scene {
 
   clear() {
     this.bodies.length = 0; this.joints.length = 0; this.nextId = 1; this.clearTracer();
-    this.measures.length = 0; this.nextMeasure = 1; this.guides.length = 0;
+    this.measures.length = 0; this.nextMeasure = 1; this.guides.length = 0; this.nextGuide = 1;
+  }
+
+  // ---------- guide lines ----------
+  guideById(id) { return this.guides.find(g => g.id === id) ?? null; }
+  addGuide(v, at, ref = null, off = 0) { const g = { id: this.nextGuide++, v, at, ref, off }; this.guides.push(g); this.updateGuides(); return g; }
+  // a guide measured from another one sits at that guide + its distance (chains follow too)
+  updateGuides() {
+    for (let k = 0; k < this.guides.length + 1; k++) {
+      let changed = false;
+      for (const g of this.guides) {
+        const r = g.ref != null ? this.guideById(g.ref) : null;
+        if (g.ref != null && (!r || r.v !== g.v)) { g.ref = null; changed = true; continue; }
+        if (r) { const at = r.at + g.off; if (Math.abs(at - g.at) > 1e-9) { g.at = at; changed = true; } }
+      }
+      if (!changed) break;
+    }
+  }
+  removeGuide(g) {
+    for (const d of this.guides) if (d.ref === g.id) d.ref = null;                       // lines measured from it stay where they are
+    for (const m of this.measures) for (const a of m.pts) if (a.guide === g.id) { const p = this.anchorWorld(a); a.guide = null; a.body = -1; a.lx = p.x; a.ly = p.y; }
+    this.guides.splice(this.guides.indexOf(g), 1);
   }
 
   // ---------- measurements ----------
@@ -481,6 +503,7 @@ export class Scene {
   measureByNum(n) { return this.measures.find((it) => it.num === n) ?? null; }
 
   anchorWorld(a) {
+    if (a.guide != null) { const g = this.guideById(a.guide); if (g) return g.v ? new P2(g.at, a.ly) : new P2(a.lx, g.at); }   // a dot riding on a guide line
     if (a.body < 0) return new P2(a.lx, a.ly);
     const b = this.byId(a.body);
     return b ? b.toWorld(a.lx, a.ly) : null;
@@ -1021,10 +1044,10 @@ export class Scene {
     }));
     o.measures = this.measures.map((m) => ({
       kind: m.kind, num: m.num, refA: m.refA, refB: m.refB,
-      pts: m.pts.map((p) => [p.body, num(p.lx), num(p.ly)]),
+      pts: m.pts.map((p) => (p.guide != null ? [p.body, num(p.lx), num(p.ly), p.guide] : [p.body, num(p.lx), num(p.ly)])),
     }));
     o.nextMeasure = this.nextMeasure;
-    if (this.guides.length) o.guides = this.guides.map(g => [g.v ? 1 : 0, num(g.at)]);
+    if (this.guides.length) { o.guides = this.guides.map(g => ({ id: g.id, v: g.v ? 1 : 0, at: num(g.at), ...(g.ref != null ? { ref: g.ref, off: num(g.off) } : {}) })); o.nextGuide = this.nextGuide; }
     o.traceBody = this.traceBody; o.traceLx = num(this.traceLx); o.traceLy = num(this.traceLy);
     return JSON.stringify(o);
   }
@@ -1089,14 +1112,20 @@ export class Scene {
         const pts = [];
         for (let k = 0; k < pa.length; k++) {
           const q = getArray(pa, k);
-          pts.push(new Anchor(getInt(q, 0), getDouble(q, 1), getDouble(q, 2)));
+          const an = new Anchor(getInt(q, 0), getDouble(q, 1), getDouble(q, 2)); if (q.length > 3 && Number.isFinite(+q[3])) an.guide = +q[3];
+          pts.push(an);
         }
         this.measures.push(new Measure(getInt(mo, 'kind'), getInt(mo, 'num'), pts, optInt(mo, 'refA', -1), optInt(mo, 'refB', -1)));
       }
       const maxNum = this.measures.length ? Math.max(...this.measures.map((it) => it.num)) : 0;
       this.nextMeasure = optInt(o, 'nextMeasure', maxNum + 1);
       this.guides.length = 0;
-      for (const g of (Array.isArray(o.guides) ? o.guides : [])) if (Array.isArray(g) && Number.isFinite(+g[1])) this.guides.push({ v: !!g[0], at: +g[1] });
+      for (const g of (Array.isArray(o.guides) ? o.guides : [])) {
+        if (Array.isArray(g) && Number.isFinite(+g[1])) this.guides.push({ id: this.guides.length + 1, v: !!g[0], at: +g[1], ref: null, off: 0 });   // older saves
+        else if (g && Number.isFinite(+g.at)) this.guides.push({ id: +g.id || this.guides.length + 1, v: !!g.v, at: +g.at, ref: g.ref != null ? +g.ref : null, off: +g.off || 0 });
+      }
+      this.nextGuide = Math.max(optInt(o, 'nextGuide', 1), ...this.guides.map(g => g.id + 1), 1);
+      this.updateGuides();
       this.nextId = getInt(o, 'nextId');
       this.fixInnerOrder();
       this.trace.length = 0;

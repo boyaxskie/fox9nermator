@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.4.7';
+export const VERSION = '1.4.8';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -427,25 +427,50 @@ class App {
     this.say(`${b.name} added (plain disc, ⌀ ${fmtLen(60)} ${Units.label}). Change it with Size. Pin it in the center to make a wheel or cam.`);
   }
   // + Screw: a locked threaded rod (M8, 1.25 mm per turn) with a bar on it as the nut, ready to ⟳ Turn
-  // + Guide: a vertical or horizontal guide line; parts, holes and pins snap to it while dragging
+  // + Guide: a vertical or horizontal guide line, at a spot or measured from another guide; parts, holes, pins and Measure dots snap to it
+  guideFromSel(sel, cur) {
+    const lbl = (g) => `G${g.id} (${g.v ? '│ X' : '─ Y'} ${fmtTrim(+Units.toUser(g.at).toFixed(3))} ${Units.label})`;
+    for (const [v, t] of [['', "The grid's 0"], ...this.s.guides.filter(g => g !== cur).map(g => [String(g.id), lbl(g)])]) sel.append(el('option', { value: v, text: t }));
+  }
   addGuide() {
     const c = this.view.centerWorld();
-    const inp = input('', 'spot (empty = middle of the screen)');
+    const from = el('select', { class: 'inp' }); this.guideFromSel(from, null);
+    if (this.s.guides.length) from.value = String(this.s.guides[this.s.guides.length - 1].id);
+    const inp = input('', `distance (${Units.label}); empty = middle of the screen`);
+    const body = el('div', {}, fieldRow('Measure from', from), fieldRow(`Distance (${Units.label})`, inp),
+      el('div', { class: 'dlg-note', text: 'A guide measured from another one moves with it. Use − for the other side (left / below).' }));
     const make = (v) => {
-      const t = Calc.eval(inp.value), at = t != null ? Units.fromUser(t) : Math.round(v ? c.x : c.y);
-      this.s.guides.push({ v, at }); this.view.commitEdit(); this.view.invalidate();
-      this.say(`${v ? 'Vertical' : 'Horizontal'} guide at ${v ? 'X' : 'Y'} ${fmtTrim(+Units.toUser(at).toFixed(3))} ${Units.label}. Drag it to move it, tap it to type a spot or delete it. Parts, holes and pins snap to it.`);
+      const ref = from.value ? this.s.guideById(+from.value) : null;
+      if (ref && ref.v !== v) { this.say(`G${ref.id} is ${ref.v ? 'vertical' : 'horizontal'}: a ${v ? 'vertical' : 'horizontal'} guide can only be measured from a ${v ? 'vertical' : 'horizontal'} one (or the grid's 0).`); return; }
+      const t = Calc.eval(inp.value);
+      let g;
+      if (ref) g = this.s.addGuide(v, 0, ref.id, t != null ? Units.fromUser(t) : 0);
+      else g = this.s.addGuide(v, t != null ? Units.fromUser(t) : Math.round(v ? c.x : c.y));
+      this.view.commitEdit(); this.view.invalidate();
+      this.say(`${this.view.guideLabel(g)}. Drag it to move it, tap it to edit. Parts, holes, pins and Measure dots snap to it.`);
     };
-    Dialog.open({ title: 'Add a guide line', body: inp, items: [`│ Vertical line (at X, ${Units.label})`, `─ Horizontal line (at Y, ${Units.label})`], onItem: i => make(i === 0), buttons: [{ text: 'Cancel' }] });
+    Dialog.open({ title: 'Add a guide line', body, items: [`│ Vertical line`, `─ Horizontal line`], onItem: i => make(i === 0), buttons: [{ text: 'Cancel' }] });
   }
   editGuide(g) {
-    const inp = input(fmtTrim(+Units.toUser(g.at).toFixed(3)), Units.label);
+    const from = el('select', { class: 'inp' }); this.guideFromSel(from, g);
+    from.value = g.ref != null ? String(g.ref) : '';
+    const inp = input(fmtTrim(+Units.toUser(g.ref != null ? g.off : g.at).toFixed(3)), Units.label);
+    from.onchange = () => { const r = from.value ? this.s.guideById(+from.value) : null; inp.value = fmtTrim(+Units.toUser(r ? g.at - r.at : g.at).toFixed(3)); };
+    const body = el('div', {}, fieldRow('Measure from', from), fieldRow(`Distance (${Units.label})`, inp));
     Dialog.open({
-      title: `${g.v ? 'Vertical' : 'Horizontal'} guide: ${g.v ? 'X' : 'Y'} (${Units.label})`, body: inp,
+      title: `G${g.id}: ${g.v ? 'vertical' : 'horizontal'} guide`, body,
       buttons: [
-        { text: '🗑 Delete', on: () => { this.s.guides.splice(this.s.guides.indexOf(g), 1); this.view.commitEdit(); this.view.invalidate(); this.say('Guide deleted.'); } },
+        { text: '🗑 Delete', on: () => { this.s.removeGuide(g); this.view.commitEdit(); this.view.invalidate(); this.say(`G${g.id} deleted. Guides measured from it stay where they are.`); } },
         { text: 'Cancel' },
-        { text: 'Set', primary: true, on: () => { const v = Calc.eval(inp.value); if (v != null) { g.at = Units.fromUser(v); this.view.commitEdit(); this.view.invalidate(); } } },
+        { text: 'Set', primary: true, on: () => {
+          const v = Calc.eval(inp.value); if (v == null) return;
+          const r = from.value ? this.s.guideById(+from.value) : null;
+          if (r && r.v !== g.v) { this.say(`G${g.id} can only be measured from a ${g.v ? 'vertical' : 'horizontal'} guide.`); return; }
+          // no loops: G1 can't be measured from a guide that is measured from G1
+          for (let q = r; q; q = q.ref != null ? this.s.guideById(q.ref) : null) if (q === g) { this.say(`That would make a loop: G${r.id} is measured from G${g.id}.`); return; }
+          if (r) { g.ref = r.id; g.off = Units.fromUser(v); } else { g.ref = null; g.at = Units.fromUser(v); }
+          this.s.updateGuides(); this.view.commitEdit(); this.view.invalidate(); this.say(`${this.view.guideLabel(g)}.`);
+        } },
       ],
     });
   }
