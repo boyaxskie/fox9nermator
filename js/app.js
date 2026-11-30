@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.4.5';
+export const VERSION = '1.4.7';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -160,6 +160,7 @@ class App {
       const d = Dialog.open({ title: '◠ Round this corner', body: el('div', {}, fieldRow(`Radius (${Units.label})`, inp), el('div', { class: 'dlg-note', text: 'Only this corner. Too big? The biggest that fits is used. Sharp again = Remove.' })),
         buttons: [{ text: 'Remove', on: () => done(0) }, { text: 'Cancel' }, { text: 'Apply', primary: true, on: apply }] });
     };
+    v.onGuide = (g) => this.editGuide(g);
     v.onChoose = (title, items, pick) => Dialog.open({ title, items, onItem: pick, buttons: [{ text: 'Cancel' }] });
     v.onMotor = on => { this.playBtn.textContent = on ? '■ Stop' : '▶ Play'; this.playBtn.classList.toggle('on', on); };
 
@@ -243,6 +244,7 @@ class App {
       B('Front', () => this.withSel(b => { this.s.toFront(b); this.view.commitEdit(); this.say(`${b.name} is drawn in front. It still bumps into parts on its plane: use Plane to let it pass them.`); })),
       B('Back', () => this.withSel(b => { this.s.toBack(b); this.view.commitEdit(); this.say(`${b.name} is drawn at the back. It still bumps into parts on its plane: use Plane to let it pass them.`); })),
       B('Size', () => this.withSel(b => this.showSize(b))),
+      B('↔ Fit', () => this.withSel(b => this.askFit(b))),
       B('◠ Fillet', () => this.withSel(b => this.askRound(b))),
       B('⭐ Save part', () => this.withSel(b => this.savePart(b))),
       B('⧉ Duplicate', () => this.withSel(b => { const n = this.s.duplicate(b); this.setTool(Tool.MOVE); this.view.select(n); this.view.commitEdit(); this.say(`${n.name} is a copy of ${b.name}${this.s.weldGroupOf(b).length > 1 ? ' (with everything welded to it)' : ''}. Drag it into place.`); })),
@@ -292,7 +294,7 @@ class App {
       B('+ Rect', () => this.addPart(BodyType.RECT)), B('+ Angle', () => this.addPart(BodyType.ANGLE)), B('+ Triangle', () => this.addPart(BodyType.TRI)), B('+ Gear', () => this.addPart(BodyType.GEAR)),
       B('+ Rail', () => this.addPart(BodyType.RAIL)), B('+ Tube', () => this.addPart(BodyType.TUBE)),
       B('+ Pulley', () => this.addPart(BodyType.PULLEY)), B('+ Disc', () => this.addPart(BodyType.DISC)), B('+ Circle', () => this.addCircle()), B('+ Oval', () => this.addPart(BodyType.OVAL)), B('⭐ My parts', () => this.showMyParts()),
-      B('+ Screw', () => this.addScrew()), B('+ Solenoid', () => this.addSolenoid()), B('+ Rack', () => this.addPart(BodyType.RACK)),
+      B('+ Guide', () => this.addGuide()), B('+ Screw', () => this.addScrew()), B('+ Solenoid', () => this.addSolenoid()), B('+ Rack', () => this.addPart(BodyType.RACK)),
       this.unitsBtn, this.gravityBtn, this.collideBtn,
       B('Fit', () => this.view.fit()),
       B('Clear trace', () => { this.s.trace.length = 0; this.s.recordTrace(); this.view.refresh(); }),
@@ -425,6 +427,28 @@ class App {
     this.say(`${b.name} added (plain disc, ⌀ ${fmtLen(60)} ${Units.label}). Change it with Size. Pin it in the center to make a wheel or cam.`);
   }
   // + Screw: a locked threaded rod (M8, 1.25 mm per turn) with a bar on it as the nut, ready to ⟳ Turn
+  // + Guide: a vertical or horizontal guide line; parts, holes and pins snap to it while dragging
+  addGuide() {
+    const c = this.view.centerWorld();
+    const inp = input('', 'spot (empty = middle of the screen)');
+    const make = (v) => {
+      const t = Calc.eval(inp.value), at = t != null ? Units.fromUser(t) : Math.round(v ? c.x : c.y);
+      this.s.guides.push({ v, at }); this.view.commitEdit(); this.view.invalidate();
+      this.say(`${v ? 'Vertical' : 'Horizontal'} guide at ${v ? 'X' : 'Y'} ${fmtTrim(+Units.toUser(at).toFixed(3))} ${Units.label}. Drag it to move it, tap it to type a spot or delete it. Parts, holes and pins snap to it.`);
+    };
+    Dialog.open({ title: 'Add a guide line', body: inp, items: [`│ Vertical line (at X, ${Units.label})`, `─ Horizontal line (at Y, ${Units.label})`], onItem: i => make(i === 0), buttons: [{ text: 'Cancel' }] });
+  }
+  editGuide(g) {
+    const inp = input(fmtTrim(+Units.toUser(g.at).toFixed(3)), Units.label);
+    Dialog.open({
+      title: `${g.v ? 'Vertical' : 'Horizontal'} guide: ${g.v ? 'X' : 'Y'} (${Units.label})`, body: inp,
+      buttons: [
+        { text: '🗑 Delete', on: () => { this.s.guides.splice(this.s.guides.indexOf(g), 1); this.view.commitEdit(); this.view.invalidate(); this.say('Guide deleted.'); } },
+        { text: 'Cancel' },
+        { text: 'Set', primary: true, on: () => { const v = Calc.eval(inp.value); if (v != null) { g.at = Units.fromUser(v); this.view.commitEdit(); this.view.invalidate(); } } },
+      ],
+    });
+  }
   addScrew() {
     Dialog.open({
       title: 'Lead screw: which way does it move the bar?', items: ['↕ Up and down (screw standing)', '↔ Left and right (screw lying)'], buttons: [{ text: 'Cancel' }],
@@ -635,6 +659,52 @@ class App {
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') { d.close(); go(); } });
     const d = Dialog.open({ title: `Name for ${b.autoName}`, body: el('div', {}, inp, el('div', { class: 'dlg-note', text: 'e.g. Bolt, Latch, Base plate. Empty = automatic name. The name shows on the part and in the CNC export.' })),
       buttons: [{ text: 'Cancel' }, { text: 'Save', primary: true, on: go }] });
+  }
+  // ↔ Fit to guides: the part's size along X comes from 2 vertical guides, along Y from 2 horizontal guides
+  fitDims(b) {
+    const T = BodyType;
+    if (![T.RECT, T.ANGLE, T.TRI, T.OVAL, T.RAIL, T.TUBE].includes(b.type)) return null;
+    const q = ((b.a % Math.PI) + Math.PI) % Math.PI, turned = Math.abs(q - Math.PI / 2) < 0.01;
+    if (!turned && Math.min(q, Math.PI - q) > 0.01) return null;          // only square to the screen (0°, 90°, 180°…)
+    // which size field lies along the screen's X and Y
+    const xKey = turned ? 'h' : 'w', yKey = turned ? 'w' : 'h';
+    const fixedY = b.type === T.RAIL && !turned, fixedX = b.type === T.RAIL && turned;   // a rail's diameter stays
+    return { xKey: fixedX ? null : xKey, yKey: fixedY ? null : yKey };
+  }
+  nearGuides(b, v) {
+    const c = v ? b.x : b.y, gs = this.s.guides.filter(g => g.v === v);
+    const lo = gs.filter(g => g.at < c - 1e-6).sort((p, q) => q.at - p.at)[0], hi = gs.filter(g => g.at > c + 1e-6).sort((p, q) => p.at - q.at)[0];
+    return lo && hi ? [lo, hi] : null;
+  }
+  applyFit(b, gx, gy) {
+    const d = this.fitDims(b);
+    if (gx && d.xKey) { const [a, z] = [Math.min(gx[0].at, gx[1].at), Math.max(gx[0].at, gx[1].at)]; b[d.xKey] = z - a; b.x = (a + z) / 2; }
+    if (gy && d.yKey) { const [a, z] = [Math.min(gy[0].at, gy[1].at), Math.max(gy[0].at, gy[1].at)]; b[d.yKey] = z - a; b.y = (a + z) / 2; }
+    this.s.rebuildJointsOf(b); this.view.commitEdit(); this.syncSel();
+    const L = (v) => fmtTrim(+Units.toUser(v).toFixed(3));
+    this.say(`${b.name} fitted: ${[gx && d.xKey ? `length along X ${L(Math.abs(gx[1].at - gx[0].at))}` : '', gy && d.yKey ? `along Y ${L(Math.abs(gy[1].at - gy[0].at))}` : ''].filter(Boolean).join(', ')} ${Units.label}.`);
+  }
+  askFit(b) {
+    const d = this.fitDims(b);
+    if (!d) { this.say(`↔ Fit works on Rect, Angle, Triangle, Oval, Rail and Tube turned square (0°, 90°, 180°, 270°). Set ${b.name}'s ∠ first.`); return; }
+    if (!this.s.guides.length) { this.say('Add guide lines first (+ Guide), then ↔ Fit stretches the part between them.'); return; }
+    const L = (v) => fmtTrim(+Units.toUser(v).toFixed(3));
+    const gx = d.xKey ? this.nearGuides(b, true) : null, gy = d.yKey ? this.nearGuides(b, false) : null;
+    const span = (g) => `${g[0].v ? 'X' : 'Y'} ${L(g[0].at)} → ${L(g[1].at)} = ${L(g[1].at - g[0].at)} ${Units.label}`;
+    const items = [], acts = [];
+    if (gx) { items.push(`↔ Along X only (${span(gx)})`); acts.push(() => this.applyFit(b, gx, null)); }
+    if (gy) { items.push(`↕ Along Y only (${span(gy)})`); acts.push(() => this.applyFit(b, null, gy)); }
+    if (gx && gy) { items.push(`⤢ Both (${L(gx[1].at - gx[0].at)} × ${L(gy[1].at - gy[0].at)} ${Units.label})`); acts.push(() => this.applyFit(b, gx, gy)); }
+    items.push('☝ Pick guides… (tap 2 guide lines)');
+    acts.push(() => this.view.startPickGuides((g1, g2) => {
+      if (g1.v ? !d.xKey : !d.yKey) { this.say(`${b.name} can't stretch that way.`); return; }
+      this.applyFit(b, g1.v ? [g1, g2] : null, g1.v ? null : [g1, g2]);
+    }));
+    const miss = [];
+    if (d.xKey && !gx) miss.push('no vertical guide on both sides (left and right) of its center');
+    if (d.yKey && !gy) miss.push('no horizontal guide on both sides (below and above) of its center');
+    const body = miss.length ? el('div', { class: 'dlg-note', text: `${b.name}: ${miss.join('; ')}.` }) : null;
+    Dialog.open({ title: `${b.name}: fit to guides`, ...(body ? { body } : {}), items, onItem: i => acts[i](), buttons: [{ text: 'Cancel' }] });
   }
   showSize(b) {
     const len = (label, mm, set) => [`${label} (${Units.label})`, Units.toUser(mm), v => set(Units.fromUser(v))];

@@ -431,6 +431,7 @@ export class Scene {
     this.trace = [];
 
     this.measures = [];
+    this.guides = [];         // guide lines: { v: true = vertical (at x), false = horizontal (at y), at: mm }
     this.nextMeasure = 1;
   }
 
@@ -466,7 +467,7 @@ export class Scene {
 
   clear() {
     this.bodies.length = 0; this.joints.length = 0; this.nextId = 1; this.clearTracer();
-    this.measures.length = 0; this.nextMeasure = 1;
+    this.measures.length = 0; this.nextMeasure = 1; this.guides.length = 0;
   }
 
   // ---------- measurements ----------
@@ -1023,6 +1024,7 @@ export class Scene {
       pts: m.pts.map((p) => [p.body, num(p.lx), num(p.ly)]),
     }));
     o.nextMeasure = this.nextMeasure;
+    if (this.guides.length) o.guides = this.guides.map(g => [g.v ? 1 : 0, num(g.at)]);
     o.traceBody = this.traceBody; o.traceLx = num(this.traceLx); o.traceLy = num(this.traceLy);
     return JSON.stringify(o);
   }
@@ -1093,6 +1095,8 @@ export class Scene {
       }
       const maxNum = this.measures.length ? Math.max(...this.measures.map((it) => it.num)) : 0;
       this.nextMeasure = optInt(o, 'nextMeasure', maxNum + 1);
+      this.guides.length = 0;
+      for (const g of (Array.isArray(o.guides) ? o.guides : [])) if (Array.isArray(g) && Number.isFinite(+g[1])) this.guides.push({ v: !!g[0], at: +g[1] });
       this.nextId = getInt(o, 'nextId');
       this.fixInnerOrder();
       this.trace.length = 0;
