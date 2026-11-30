@@ -1266,6 +1266,23 @@ export class SimView {
         this.pinDrag = { bolt, parts };
     return true;
   }
+  // a chosen guide + tap on a pin: the pin goes straight across onto the guide; the parts stay put
+  pinToGuide(g) {
+    const { bolt, parts } = this.pinDrag; const p0 = this.s.jointWorldPoint(bolt[0]);
+    const p = g.v ? new P2(g.at, p0.y) : new P2(p0.x, g.at);
+    if (!parts.every(b => b.contains(p.x, p.y, 0))) { this.status(`G${g.id} is off this pin's parts (${parts.map(b => b.name).join(' + ')}): the pin stays.`); this.invalidate(); return; }
+    this.setPinAt(bolt, p);
+    this.flashRing(p); this.onCommit?.();
+    const cross = this.s.guides.find(q => q.v !== g.v && abs(q.at - (g.v ? p.y : p.x)) < 1e-6);
+    this.status(`Pin on G${g.id}${cross ? ` × G${cross.id} (on the crossing)` : ''}. Tap the next pin or part, or empty space to let go of G${g.id}.`);
+  }
+  setPinAt(bolt, p) {
+    for (const j of bolt) {
+      const A = this.s.byId(j.a), la = A.toLocal(p.x, p.y); j.ax = la.x; j.ay = la.y;
+      if (j.b >= 0) { const lb = this.s.byId(j.b).toLocal(p.x, p.y); j.bx = lb.x; j.by = lb.y; } else { j.bx = p.x; j.by = p.y; }
+    }
+    this.liveChange();
+  }
   dragPin(w) {
     const { bolt, parts } = this.pinDrag;
     let p = this.snapTogether(w, ...parts);
@@ -1351,7 +1368,10 @@ export class SimView {
       }
       this.invalidate(); return;
     }
-    if (this.selGuide && this._tool === Tool.MOVE) { const b = this.hitAll(w)[0]; if (b) { this.drag = Drag.GSNAP; this.gsnapB = b; return; } }
+    if (this.selGuide && this._tool === Tool.MOVE) {
+      if (this.grabPin(x, y)) { this.drag = Drag.GSNAP; this.gsnapPin = true; this.gsnapB = null; return; }      // a pin: it goes onto the guide
+      const b = this.hitAll(w)[0]; if (b) { this.drag = Drag.GSNAP; this.gsnapPin = false; this.gsnapB = b; return; }
+    }
     if ((this._tool === Tool.MOVE || (this._tool === Tool.MEASURE && !this.mPending?.length)) && this.grabDot(x, y)) { this.drag = Drag.MDOT; this.invalidate(); return; }
     if (this._tool === Tool.MOVE) {
       const sel = this.selected, h = sel ? this.handleWorld(sel) : null;
@@ -1396,7 +1416,8 @@ export class SimView {
       case Drag.BODY: if (sel) { const sn = this.snapToGuides(sel, this.grabLx, this.grabLy, w); this.movePoint(sel, this.grabLx, this.grabLy, sn.w.x, sn.w.y, 12); this.guideSay(sel, sn.hit); this.liveChange(); } break;
       case Drag.GUIDE: { const g = this.guideHot, step = Units.inch ? 25.4 / 100 : 0.5, at = Math.round((g.v ? w.x : w.y) / step) * step; const r = g.ref != null ? this.s.guideById(g.ref) : null; if (r) g.off = at - r.at; else g.at = at; this.s.updateGuides(); this.status(`${this.guideLabel(g)}. Tap it to type a spot or delete it.`); this.liveChange(); } break;
       case Drag.MDOT: this.dragDot(w); break;
-      case Drag.GSNAP: {                                  // dragging a part while a guide is chosen: just drag the part
+      case Drag.GSNAP: {                                  // dragging a part (or pin) while a guide is chosen: just drag it
+        if (this.gsnapPin) { this.gsnapPin = false; this.drag = Drag.PIN; this.dragPin(w); break; }
         const b = this.gsnapB; this.gsnapB = null; this.selectGuide(null);
         if (!b || this.isLocked(b)) { this.drag = Drag.PAN; break; }
         this.select(b); this.ignore = Collision.overlappingPairs(this.s);
@@ -1443,7 +1464,7 @@ export class SimView {
     }
     if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED || was === Drag.PIN || was === Drag.GUIDE || was === Drag.MDOT)) this.onCommit?.();
     if (was === Drag.MDOT) { if (!this.moved && this.dotDrag) this.dotTapped(); this.dotDrag = null; }
-    if (was === Drag.GSNAP) { if (!this.moved && this.gsnapB && this.selGuide) this.edgeToGuide(this.gsnapB, this.selGuide); this.gsnapB = null; }
+    if (was === Drag.GSNAP) { if (!this.moved && this.selGuide) { if (this.gsnapPin) this.pinToGuide(this.selGuide); else if (this.gsnapB) this.edgeToGuide(this.gsnapB, this.selGuide); } this.gsnapB = null; this.gsnapPin = false; }
     if (was === Drag.GROUP && !this.moved) this.toggleMulti(this.grpHit);
     if ((was === Drag.GROUP || was === Drag.GROUPROT) && this.moved) this.onCommit?.();
     if (was === Drag.BOX) {
