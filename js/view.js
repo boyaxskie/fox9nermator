@@ -130,7 +130,7 @@ export class SimView {
   px(v) { return v * this.dp / this.scale; }
 
   // ---------- public ----------
-  select(b) { this.selected = b; this.onSelect?.(b); this.invalidate(); }
+  select(b) { this.selected = b; if (b && this.selGuide) this.selectGuide(null); this.onSelect?.(b); this.invalidate(); }
   refresh() { this.invalidate(); }
   centerWorld() { return this.world(this.width / 2, this.height / 2); }
 
@@ -243,6 +243,7 @@ export class SimView {
     this.drawGuides(c);
     this.drawCenters(c);
     this.drawMulti(c);
+    this.drawRing(c);
 
     const tb = s.byId(s.traceBody);
     if (tb) {
@@ -273,8 +274,8 @@ export class SimView {
     c.save(); c.setLineDash([8, 5]); c.lineWidth = 1.5; c.font = 'bold 11px system-ui, sans-serif';
     let vi = 0, hi = 0;
     for (const g of gs) {
-      const on = g === this.guideHot;
-      c.strokeStyle = on ? '#7FFFD4' : 'rgba(0,229,255,0.85)'; c.setLineDash([8, 5]); c.lineWidth = 1.5;
+      const on = g === this.guideHot || g === this.selGuide;
+      c.strokeStyle = on ? '#7FFFD4' : 'rgba(0,229,255,0.85)'; c.setLineDash([8, 5]); c.lineWidth = g === this.selGuide ? 3.5 : 1.5;
       c.beginPath();
       if (g.v) { const x = Math.round(this.sx(g.at)) + 0.5; c.moveTo(x, 0); c.lineTo(x, this.height); }
       else { const y = Math.round(this.sy(g.at)) + 0.5; c.moveTo(0, y); c.lineTo(this.width, y); }
@@ -298,6 +299,13 @@ export class SimView {
       }
     }
     c.restore();
+  }
+  // a chosen guide: nudge buttons + its row in the panel; choosing a part (or empty space) lets go of it
+  selectGuide(g) { this.selGuide = g; if (g && this.selected) this.select(null); this.onGuideSel?.(g); this.invalidate(); }
+  nudgeGuide(g, d) {
+    const r = g.ref != null ? this.s.guideById(g.ref) : null;
+    if (r) g.off += d; else g.at += d;
+    this.s.updateGuides(); this.status(`${this.guideLabel(g)}.`); this.liveChange();
   }
   // ---------- ☐ Select: several parts at once ----------
   // the chosen parts plus everything welded to them
@@ -374,6 +382,35 @@ export class SimView {
   }
   // Pick guides…: the next 2 taps on guide lines choose them (same direction), then done(g1, g2)
   startPickGuides(done) { this.pickGuides = { picked: [], done }; this.status('Tap the first guide line (2 needed, same direction). Tap empty space to cancel.'); }
+  // where guide lines are under the finger: the crossing of a vertical + a horizontal guide (within 18 px), else one guide line (12 px)
+  guidePoint(px, py) {
+    const gs = this.s.guides ?? []; if (!gs.length) return null;
+    const v = gs.filter(g => g.v).map(g => [g, abs(this.sx(g.at) - px)]).filter(q => q[1] < 18).sort((a, b) => a[1] - b[1])[0];
+    const h = gs.filter(g => !g.v).map(g => [g, abs(this.sy(g.at) - py)]).filter(q => q[1] < 18).sort((a, b) => a[1] - b[1])[0];
+    const w = this.world(px, py);
+    if (v && h) return { p: new P2(v[0].at, h[0].at), gv: v[0], gh: h[0] };
+    if (v && v[1] < 12) return { p: new P2(v[0].at, w.y), gv: v[0] };
+    if (h && h[1] < 12) return { p: new P2(w.x, h[0].at), gh: h[0] };
+    return null;
+  }
+  pinSpot(w, gsnap, parts) {
+    if (gsnap && parts.every(b => b.contains(gsnap.p.x, gsnap.p.y, 0))) { this.flashRing(gsnap.p); return gsnap.p; }
+    return this.snapTogether(w, ...parts);
+  }
+  onWhat(gs) {
+    if (!gs) return '';
+    const u = (v) => `${this.num(Units.toUser(v))}${Units.inch ? ' in' : ''}`;
+    if (gs.gv && gs.gh) return ` on the crossing of G${gs.gv.id} × G${gs.gh.id} (X ${u(gs.p.x)}, Y ${u(gs.p.y)})`;
+    return ` on G${(gs.gv ?? gs.gh).id}`;
+  }
+  // a green ring that shows a pin went onto a guide crossing / line
+  flashRing(p) { this.ring = { p, until: performance.now() + 900 }; this.invalidate(); setTimeout(() => this.invalidate(), 950); }
+  drawRing(c) {
+    const r = this.ring; if (!r) return;
+    if (performance.now() > r.until && this.drag !== Drag.PIN) { this.ring = null; return; }
+    c.save(); c.setLineDash([]); c.strokeStyle = '#7FFFD4'; c.lineWidth = 2.5;
+    c.beginPath(); c.arc(this.sx(r.p.x), this.sy(r.p.y), 15, 0, 2 * PI); c.stroke(); c.restore();
+  }
   guideNear(px, py) {
     let best = null, bestD = 12;
     for (const g of this.s.guides ?? []) { const d = g.v ? abs(this.sx(g.at) - px) : abs(this.sy(g.at) - py); if (d < bestD) { bestD = d; best = g; } }
@@ -1215,7 +1252,8 @@ export class SimView {
   dragPin(w) {
     const { bolt, parts } = this.pinDrag;
     let p = this.snapTogether(w, ...parts);
-    for (const g of this.s.guides ?? []) { if (g.v && abs(g.at - p.x) < 8 / this.scale) p = new P2(g.at, p.y); if (!g.v && abs(g.at - p.y) < 8 / this.scale) p = new P2(p.x, g.at); }
+    const gp = this.guidePoint(this.sx(w.x), this.sy(w.y));
+    if (gp && parts.every(b => b.contains(gp.p.x, gp.p.y, 0))) { p = gp.p; this.ring = { p, until: performance.now() + 900 }; } else this.ring = null;
     if (!parts.every(b => b.contains(p.x, p.y, 0))) { this.status('The pin has to stay where all its parts are.'); return; }
     for (const j of bolt) {
       const A = this.s.byId(j.a), la = A.toLocal(p.x, p.y); j.ax = la.x; j.ay = la.y;
@@ -1390,7 +1428,7 @@ export class SimView {
       }
       this.boxA = this.boxB = null;
     }
-    if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (!this.moved && g) this.onGuide?.(g); }
+    if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (g) this.selectGuide(g); }
     if (was === Drag.PIN && !this.moved) this.pinInfo();
     this.moved = false;
     this.invalidate();
@@ -1426,9 +1464,13 @@ export class SimView {
   }
 
   onTapInner(px, py, was) {
-    const s = this.s, w = this.world(px, py);
+    const s = this.s;
+    let w = this.world(px, py);
     const solidTools = [Tool.PIN, Tool.SLIDE, Tool.SLOT, Tool.MESH, Tool.BELT, Tool.TRACE, Tool.WELD, Tool.MEASURE];
-    const hits = this.hitAll(w, solidTools.includes(this._tool));
+    let hits = this.hitAll(w, solidTools.includes(this._tool));
+    // Pin tool: a tap near guide lines goes onto them (a crossing of 2 guides wins)
+    let gsnap = null;
+    if (this._tool === Tool.PIN) { gsnap = this.guidePoint(px, py); if (gsnap) { const h2 = this.hitAll(gsnap.p, true); if (h2.length) { w = gsnap.p; hits = h2; } else gsnap = null; } }
     switch (this._tool) {
       case Tool.MOVE: {
         const ml = this.distLineNear(px, py, hits.length === 0 ? 22 : 10);
@@ -1436,7 +1478,7 @@ export class SimView {
         else if (was === Drag.PAN && hits[0] && this.isLocked(hits[0])) this.status(this.lockedMsg(hits[0]));
         else if (was === Drag.PAN && hits.length === 0) {
           const bj = this.beltNear(px, py);
-          if (bj) this.status(this.beltInfo(bj)); else this.select(null);
+          if (bj) this.status(this.beltInfo(bj)); else { this.select(null); if (this.selGuide) this.selectGuide(null); }
         }
         break;
       }
@@ -1461,24 +1503,25 @@ export class SimView {
         const stack = [...new Set(hits)];
         if (stack.length >= 3 && this.onChoose) {
           const pinAll = () => {
-            const p = this.snapTogether(w, ...stack);
+            const p = this.pinSpot(w, gsnap, stack);
             for (let k = 0; k + 1 < stack.length; k++) s.pin(p, stack[k], stack[k + 1]);
-            this.status(`Pinned ${stack.length} parts with one bolt: ${stack.map(b => b.name).join(' + ')}.`);
+            this.status(`Pinned ${stack.length} parts with one bolt: ${stack.map(b => b.name).join(' + ')}${this.onWhat(gsnap)}.`);
             this.done(); this.invalidate();
           };
-          const pinTwo = () => { s.pin(this.snapTogether(w, top, under), top, under); this.status(`Pinned ${top.name} + ${under.name}.`); this.done(); this.invalidate(); };
+          const pinTwo = () => { s.pin(this.pinSpot(w, gsnap, [top, under]), top, under); this.status(`Pinned ${top.name} + ${under.name}${this.onWhat(gsnap)}.`); this.done(); this.invalidate(); };
           this.onChoose(`${stack.length} parts are stacked here`, [`📌 One pin through all ${stack.length}: ${stack.map(b => b.name).join(' + ')}`, `Only the top 2: ${top.name} + ${under.name}`], i => (i === 0 ? pinAll() : pinTwo()));
           break;
         }
         if (under) {
-          s.pin(this.snapTogether(w, top, under), top, under);
-          this.status(`Pinned ${top.name} + ${under.name}.`);
+          s.pin(this.pinSpot(w, gsnap, [top, under]), top, under);
+          this.status(`Pinned ${top.name} + ${under.name}${this.onWhat(gsnap)}.`);
           this.done();
           break;
         }
         // only one part here: grounding is never automatic, it has to be chosen
-        const p = this.snap(w, [top]);
-        const ground = () => { s.pin(p, top, null); this.status(`Pinned ${top.name} to the ground ⏚.`); this.done(); this.invalidate(); };
+        const p = gsnap && top.contains(gsnap.p.x, gsnap.p.y, 0) ? gsnap.p : this.snap(w, [top]);
+        if (gsnap) this.flashRing(p);
+        const ground = () => { s.pin(p, top, null); this.status(`Pinned ${top.name} to the ground ⏚${this.onWhat(gsnap)}.`); this.done(); this.invalidate(); };
         if (this.onChoose) this.onChoose(`Only ${top.name} is here`, [`⏚ Pin ${top.name} to the ground`], i => { if (i === 0) ground(); });
         else this.status(`Only ${top.name} is here: tap where 2 parts overlap to pin them.`);
         break;

@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.5.1';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -147,6 +147,7 @@ class App {
 
     v.onStatus = t => { this.status.textContent = t; };
     v.onMulti = () => this.syncGroup();
+    v.onGuideSel = (g) => this.syncGuide(g);
     v.onEditDistance = m => this.editDistance(m);
     v.onMeasures = txt => { this.calcText.textContent = txt; this.calcText.hidden = txt === ''; };
     v.onSelect = () => this.syncSel();
@@ -274,6 +275,19 @@ class App {
       this.repeatBtn('↻', nud(z, z, () => -this.angStep)), this.repeatBtn('↺', nud(z, z, () => this.angStep)),
       this.mmStepBtn, this.angStepBtn);
     this.selBox = el('div', { id: 'selbox' }, el('div', { class: 'row' }, this.selName, selBtns), rowXY, rowA);
+    // a chosen guide: its value, ◀ ▶ (or ▼ ▲) by the move step, measure from, delete
+    this.gdName = el('span', { class: 'selname', text: '' });
+    this.gdFrom = el('span', { class: 'lbl', text: '' });
+    this.gdVal = this.numEdit(v => { const g = this.view.selGuide; if (!g) return; const r = g.ref != null ? this.s.guideById(g.ref) : null; if (r) g.off = Units.fromUser(v); else g.at = Units.fromUser(v); this.s.updateGuides(); this.view.commitEdit(); this.view.invalidate(); this.syncGuide(g); });
+    const gnd = (s) => () => { const g = this.view.selGuide; if (g) { this.view.nudgeGuide(g, s * stepMm()); this.view.commitEdit(); this.syncGuide(g); } };
+    this.gdMinus = this.repeatBtn('◀', gnd(-1)); this.gdPlus = this.repeatBtn('▶', gnd(1));
+    this.gdStep = B('', () => this.mmStepBtn.click());
+    this.gdBox = el('div', { id: 'gdbox', hidden: true },
+      el('div', { class: 'row' }, this.gdName, this.gdFrom, this.gdVal, this.gdMinus, this.gdPlus, this.gdStep),
+      el('div', { class: 'row' },
+        B('Measure from ▾', () => { const g = this.view.selGuide; if (g) this.editGuide(g); }),
+        B('🗑 Delete', () => { const g = this.view.selGuide; if (!g) return; this.s.removeGuide(g); this.view.selectGuide(null); this.view.commitEdit(); this.view.invalidate(); this.say(`G${g.id} deleted.`); }),
+        B('✖ Done', () => this.view.selectGuide(null))));
     // ☐ Select: buttons for all chosen parts
     const gmv = (dx, dy) => () => { if (this.view.multi.size) { this.view.groupMove(dx() , dy()); this.view.commitEdit(); } };
     const grt = (s) => () => { if (this.view.multi.size) { this.view.groupRotate(s * this.angStep * Math.PI / 180); this.view.commitEdit(); } };
@@ -320,7 +334,7 @@ class App {
       B('New', () => this.confirm('Clear everything?', () => { this.s.clear(); this.view.select(null); this.view.commitEdit(); this.view.fit(); this.forgetProjectName(); })),
       B('Demo', () => this.confirm('Replace with the demo?', () => { this.s.buildDemo(); this.view.select(null); this.view.commitEdit(); this.view.fit(); this.forgetProjectName(); })));
 
-    const panel = el('div', { id: 'panel' }, this.calcText, this.status, this.selBox, this.grpBox, tools, adds);
+    const panel = el('div', { id: 'panel' }, this.calcText, this.status, this.selBox, this.grpBox, this.gdBox, tools, adds);
     const app = $('#app');
     app.append(this.titleBar, el('div', { id: 'stage' }, el('canvas', { id: 'sim' }), this.zoomButtons()), panel);
   }
@@ -406,6 +420,17 @@ class App {
     if (t === Tool.SELECT) { const b = this.selected(); this.view.select(null); if (b && !this.view.multi.size) this.view.setMulti([b.id]); }
     else if (this.view.multi.size) this.view.setMulti([]);
     this.syncGroup();
+  }
+  syncGuide(g) {
+    g = g ?? this.view.selGuide;
+    this.gdBox.hidden = !g; if (!g) return;
+    const r = g.ref != null ? this.s.guideById(g.ref) : null;
+    this.gdName.textContent = `G${g.id} ${g.v ? '│' : '─'}`;
+    this.gdFrom.textContent = r ? `from G${r.id}` : (g.v ? 'X' : 'Y');
+    this.gdVal.value = fmtTrim(+Units.toUser(r ? g.off : g.at).toFixed(Units.inch ? 4 : 2));
+    this.gdMinus.textContent = g.v ? '◀' : '▼'; this.gdPlus.textContent = g.v ? '▶' : '▲';
+    this.gdStep.textContent = this.mmStepBtn.textContent;
+    this.say(`G${g.id} chosen: ${g.v ? '◀ ▶' : '▼ ▲'} move it by the step, or type the spot. Tap empty space to let go.`);
   }
   syncGroup() {
     const ms = this.view.groupMembers(), on = this.view.tool === Tool.SELECT && ms.length > 0;
