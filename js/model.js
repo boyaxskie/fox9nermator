@@ -747,6 +747,28 @@ export class Scene {
     this.bodies.push(...copies);
     return copies[g.indexOf(b)];
   }
+  // copy several parts at once, with the joints between them (pins, welds, slides…) and their ground pins
+  duplicateGroup(parts, dx = 20.0, dy = -20.0) {
+    const ids = new Map(), copies = [];
+    for (const m of parts) {
+      const n = Object.assign(new Body(this.nextId++, m.type), m);
+      n.id = this.nextId - 1; ids.set(m.id, n.id);
+      n.x = m.x + dx; n.y = m.y + dy;
+      n.corners = m.corners ? m.corners.map((c) => ({ ...c })) : null;
+      if (m.label) { const base = m.label.replace(/ \d+$/, ''); let k = 2; while (this.bodies.some((o) => o.label === `${base} ${k}`) || copies.some((o) => o.label === `${base} ${k}`)) k++; n.label = `${base} ${k}`; }
+      copies.push(n);
+    }
+    for (const n of copies) if (n.via) n.via = ids.get(n.via) ?? 0;
+    this.bodies.push(...copies);
+    for (const j of [...this.joints]) {
+      if (!ids.has(j.a) || (j.b >= 0 && !ids.has(j.b))) continue;
+      const k = Object.assign(new Joint(j.kind, ids.get(j.a), j.b >= 0 ? ids.get(j.b) : -1), j);
+      k.a = ids.get(j.a); k.b = j.b >= 0 ? ids.get(j.b) : -1;
+      if (j.b < 0 && (j.kind === JointKind.PIN || j.kind === JointKind.SLOT)) { k.bx = j.bx + dx; k.by = j.by + dy; }
+      this.joints.push(k);
+    }
+    return copies;
+  }
   // ⭐ My parts: a piece (with everything welded to it) as JSON, and putting a saved piece into this scene
   pieceJson(b) {
     const t = new Scene();

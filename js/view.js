@@ -14,14 +14,14 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const fmt = (v, d) => Number(v).toFixed(d);
 
 export const Tool = Object.freeze({
-  MOVE: { name: 'MOVE', label: 'Move' }, PIN: { name: 'PIN', label: 'Pin' }, SLIDE: { name: 'SLIDE', label: 'Slide' },
+  MOVE: { name: 'MOVE', label: 'Move' }, SELECT: { name: 'SELECT', label: '☐ Select' }, PIN: { name: 'PIN', label: 'Pin' }, SLIDE: { name: 'SLIDE', label: 'Slide' },
   SLOT: { name: 'SLOT', label: 'Slot' }, MESH: { name: 'MESH', label: 'Mesh' }, BELT: { name: 'BELT', label: 'Belt' },
   WELD: { name: 'WELD', label: 'Weld' }, CUT: { name: 'CUT', label: 'Cut' }, CORNER: { name: 'CORNER', label: '◠ Corner' }, LOCK: { name: 'LOCK', label: 'Lock' }, TRACE: { name: 'TRACE', label: 'Trace' },
   MEASURE: { name: 'MEASURE', label: 'Measure' }, DELETE: { name: 'DELETE', label: 'Delete' },
 });
-export const TOOLS = [Tool.MOVE, Tool.PIN, Tool.SLIDE, Tool.SLOT, Tool.MESH, Tool.BELT, Tool.WELD, Tool.CUT, Tool.CORNER, Tool.LOCK, Tool.TRACE, Tool.MEASURE, Tool.DELETE];
+export const TOOLS = [Tool.MOVE, Tool.SELECT, Tool.PIN, Tool.SLIDE, Tool.SLOT, Tool.MESH, Tool.BELT, Tool.WELD, Tool.CUT, Tool.CORNER, Tool.LOCK, Tool.TRACE, Tool.MEASURE, Tool.DELETE];
 
-const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6, GUIDE: 7, MDOT: 8 };
+const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6, GUIDE: 7, MDOT: 8, GROUP: 9, BOX: 10, GROUPROT: 11 };
 
 const C = {
   bg: '#14171C', minor: '#1E232A', major: '#2B323B', axis: '#46505C', gridText: '#6B7683',
@@ -39,6 +39,7 @@ export class SimView {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.s = scene;
+    this.multi = new Set();   // ☐ Select: ids of the chosen parts
     this.dp = 1;
 
     // callbacks (same names as the Android app)
@@ -160,6 +161,7 @@ export class SimView {
     const p = this.pending;
     switch (this._tool) {
       case Tool.MOVE: return 'Drag parts. Selected part: drag the green dot to rotate it.';
+      case Tool.SELECT: return 'Tap parts to add / remove them, or drag a box around them. Drag a chosen part to move them all; the green dot turns them all.';
       case Tool.PIN: return 'Tap where parts overlap to pin them (3 or more stacked: one pin through all). Tap a single part to choose pinning it to the ground ⏚.';
       case Tool.SLIDE: return p == null ? 'Tap the part that will slide.' : `Now tap the rail (or a rectangle) for ${p.name}.`;
       case Tool.SLOT: return p == null ? 'Tap the END (or point) of the part that should ride along a surface.' : 'Now tap the surface it rides on (tap near the top or bottom edge).';
@@ -240,6 +242,7 @@ export class SimView {
     if (clean) return;
     this.drawGuides(c);
     this.drawCenters(c);
+    this.drawMulti(c);
 
     const tb = s.byId(s.traceBody);
     if (tb) {
@@ -295,6 +298,69 @@ export class SimView {
       }
     }
     c.restore();
+  }
+  // ---------- ☐ Select: several parts at once ----------
+  // the chosen parts plus everything welded to them
+  groupMembers() {
+    const out = new Set();
+    for (const id of this.multi) { const b = this.s.byId(id); if (b) for (const m of this.s.weldGroupOf(b)) out.add(m); }
+    return [...out];
+  }
+  groupBox(ms = this.groupMembers()) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const b of ms) for (const q of Exporter.outlinePts(b)) { const p = b.toWorld(q.x, q.y); x0 = min(x0, p.x); y0 = min(y0, p.y); x1 = max(x1, p.x); y1 = max(y1, p.y); }
+    if (!ms.length || !isFinite(x0)) return null;
+    return { x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+  }
+  groupHandle() { const g = this.groupBox(); return g ? new P2(g.cx, g.y1 + 40 / this.scale) : null; }
+  setMulti(ids) { this.multi = new Set(ids); this.onMulti?.(this.multi); this.invalidate(); }
+  toggleMulti(b) { const m = new Set(this.multi); if (m.has(b.id)) m.delete(b.id); else m.add(b.id); this.setMulti(m); }
+  // ground pins of the moved parts move with them, then the rest of the machine follows the joints
+  groupMove(dx, dy) {
+    const ms = this.groupMembers(), ids = new Set(ms.map(b => b.id));
+    for (const b of ms) { b.x += dx; b.y += dy; }
+    for (const j of this.s.joints) if (ids.has(j.a) && j.b < 0 && (j.kind === JointKind.PIN || j.kind === JointKind.SLOT)) { j.bx += dx; j.by += dy; }
+    const fix = this.s.bodies.filter(b => !ids.has(b.id) && !b.fixed);
+    const held = ms.map(b => [b, b.fixed]); for (const b of ms) b.fixed = true;
+    try { Solver.solve(this.s, null); } finally { for (const [b, f] of held) b.fixed = f; }
+    this.liveChange();
+  }
+  groupRotate(da) {
+    const ms = this.groupMembers(), g = this.groupBox(ms); if (!g) return;
+    const ids = new Set(ms.map(b => b.id)), c = cos(da), sn = sin(da);
+    const rot = (x, y) => [g.cx + (x - g.cx) * c - (y - g.cy) * sn, g.cy + (x - g.cx) * sn + (y - g.cy) * c];
+    for (const b of ms) { [b.x, b.y] = rot(b.x, b.y); b.a += da; }
+    for (const j of this.s.joints) if (ids.has(j.a) && j.b < 0 && (j.kind === JointKind.PIN || j.kind === JointKind.SLOT)) [j.bx, j.by] = rot(j.bx, j.by);
+    const held = ms.map(b => [b, b.fixed]); for (const b of ms) b.fixed = true;
+    try { Solver.solve(this.s, null); } finally { for (const [b, f] of held) b.fixed = f; }
+    this.liveChange();
+  }
+  // whole group snaps its outer edges / center onto guides
+  groupSnap(dx, dy) {
+    const g = this.groupBox(); const gs = this.s.guides; if (!g || !gs?.length) return [dx, dy];
+    const tol = 8 / this.scale; let bx = null, by = null;
+    for (const q of gs) {
+      if (q.v) for (const x of [g.x0, g.x1, g.cx]) { const d = q.at - (x + dx); if (abs(d) < tol && (bx == null || abs(d) < abs(bx))) bx = d; }
+      else for (const y of [g.y0, g.y1, g.cy]) { const d = q.at - (y + dy); if (abs(d) < tol && (by == null || abs(d) < abs(by))) by = d; }
+    }
+    return [dx + (bx ?? 0), dy + (by ?? 0)];
+  }
+  drawMulti(c) {
+    if (this._tool === Tool.SELECT && this.drag === Drag.BOX && this.boxA && this.boxB) {
+      const x0 = this.sx(min(this.boxA.x, this.boxB.x)), x1 = this.sx(max(this.boxA.x, this.boxB.x)), y0 = this.sy(max(this.boxA.y, this.boxB.y)), y1 = this.sy(min(this.boxA.y, this.boxB.y));
+      c.save(); c.fillStyle = 'rgba(79,195,247,0.08)'; c.strokeStyle = C.slide; c.setLineDash([6, 4]); c.lineWidth = 1.5; c.fillRect(x0, y0, x1 - x0, y1 - y0); c.strokeRect(x0, y0, x1 - x0, y1 - y0); c.restore();
+    }
+    if (!this.multi?.size) return;
+    const ms = this.groupMembers();
+    for (const b of ms) { this.enterLocal(c, b); c.strokeStyle = C.sel; c.lineWidth = this.px(2.5); c.setLineDash([]); c.stroke(this.outlineOf(b)); c.restore(); }
+    const g = this.groupBox(ms), h = this.groupHandle();
+    if (g && h && ms.length > 1) {
+      const cx = this.sx(g.cx), cy = this.sy(g.cy), hx = this.sx(h.x), hy = this.sy(h.y);
+      c.save(); c.setLineDash([]); c.strokeStyle = C.sel; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(cx - 7, cy); c.lineTo(cx + 7, cy); c.moveTo(cx, cy - 7); c.lineTo(cx, cy + 7); c.stroke();
+      c.strokeStyle = '#3DDC97'; c.beginPath(); c.moveTo(cx, cy); c.lineTo(hx, hy); c.stroke();
+      c.fillStyle = '#3DDC97'; c.beginPath(); c.arc(hx, hy, 10, 0, 2 * PI); c.fill(); c.restore();
+    }
   }
   // small + at the middle of every part (View off), to line parts up with guides
   drawCenters(c) {
@@ -1219,6 +1285,17 @@ export class SimView {
     this.drag = Drag.PAN;
     // right / middle mouse button always pans
     if (e.pointerType === 'mouse' && e.button !== 0) { this.invalidate(); return; }
+    if (this._tool === Tool.SELECT) {
+      this.stopMotor();
+      const h = this.multi?.size > 1 ? this.groupHandle() : null;
+      if (h && hypot(this.sx(h.x) - x, this.sy(h.y) - y) < 26) { const g = this.groupBox(); this.drag = Drag.GROUPROT; this.grpAng = atan2(w.y - g.cy, w.x - g.cx); this.ignore = Collision.overlappingPairs(this.s); }
+      else {
+        const b = this.hitAll(w)[0];
+        if (b) { this.drag = Drag.GROUP; this.grpHit = b; this.grpLast = w; this.ignore = Collision.overlappingPairs(this.s); }
+        else { this.drag = Drag.BOX; this.boxA = w; this.boxB = w; }
+      }
+      this.invalidate(); return;
+    }
     if ((this._tool === Tool.MOVE || (this._tool === Tool.MEASURE && !this.mPending?.length)) && this.grabDot(x, y)) { this.drag = Drag.MDOT; this.invalidate(); return; }
     if (this._tool === Tool.MOVE) {
       const sel = this.selected, h = sel ? this.handleWorld(sel) : null;
@@ -1263,6 +1340,14 @@ export class SimView {
       case Drag.BODY: if (sel) { const sn = this.snapToGuides(sel, this.grabLx, this.grabLy, w); this.movePoint(sel, this.grabLx, this.grabLy, sn.w.x, sn.w.y, 12); this.guideSay(sel, sn.hit); this.liveChange(); } break;
       case Drag.GUIDE: { const g = this.guideHot, step = Units.inch ? 25.4 / 100 : 0.5, at = Math.round((g.v ? w.x : w.y) / step) * step; const r = g.ref != null ? this.s.guideById(g.ref) : null; if (r) g.off = at - r.at; else g.at = at; this.s.updateGuides(); this.status(`${this.guideLabel(g)}. Tap it to type a spot or delete it.`); this.liveChange(); } break;
       case Drag.MDOT: this.dragDot(w); break;
+      case Drag.GROUP: {
+        if (!this.multi.has(this.grpHit.id)) this.toggleMulti(this.grpHit);       // dragging a part that isn't chosen yet adds it
+        const [dx, dy] = this.groupSnap(w.x - this.grpLast.x, w.y - this.grpLast.y);
+        this.groupMove(dx, dy); this.grpLast = new P2(this.grpLast.x + dx, this.grpLast.y + dy);
+        this.status(`Moving ${this.groupMembers().length} parts.`); break;
+      }
+      case Drag.BOX: this.boxB = w; this.invalidate(); break;
+      case Drag.GROUPROT: { const g = this.groupBox(), a = atan2(w.y - g.cy, w.x - g.cx); this.groupRotate(wrapPi(a - this.grpAng)); this.grpAng = a; this.status(`Turning ${this.groupMembers().length} parts.`); break; }
       case Drag.ROTATE: if (sel) { const raw = atan2(w.y - sel.y, w.x - sel.x) - this.rotOff; this.moveAngle(sel, sel.a + wrapPi(raw - sel.a), 12); this.liveChange(); } break;
       case Drag.FIXED: if (sel) {
         const pw = this.world(this.lastX, this.lastY);
@@ -1291,10 +1376,20 @@ export class SimView {
       const dbl = now - this.lastTapT < 320 && hypot(x - this.lastTapX, y - this.lastTapY) < 30;
       this.lastTapT = now; this.lastTapX = x; this.lastTapY = y;
       if (dbl && this.hitAll(this.world(x, y)).length === 0 && this._tool === Tool.MOVE) { this.fit(); this.lastTapT = 0; }
-      else if (was !== Drag.MDOT) this.onTap(x, y, was);
+      else if (was !== Drag.MDOT && was !== Drag.GROUP && was !== Drag.BOX && was !== Drag.GROUPROT) this.onTap(x, y, was);
     }
     if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED || was === Drag.PIN || was === Drag.GUIDE || was === Drag.MDOT)) this.onCommit?.();
     if (was === Drag.MDOT) { if (!this.moved && this.dotDrag) this.dotTapped(); this.dotDrag = null; }
+    if (was === Drag.GROUP && !this.moved) this.toggleMulti(this.grpHit);
+    if ((was === Drag.GROUP || was === Drag.GROUPROT) && this.moved) this.onCommit?.();
+    if (was === Drag.BOX) {
+      if (this.moved && this.boxA && this.boxB) {
+        const x0 = min(this.boxA.x, this.boxB.x), x1 = max(this.boxA.x, this.boxB.x), y0 = min(this.boxA.y, this.boxB.y), y1 = max(this.boxA.y, this.boxB.y);
+        const inside = this.s.bodies.filter(b => b.x >= x0 && b.x <= x1 && b.y >= y0 && b.y <= y1).map(b => b.id);
+        this.setMulti([...this.multi, ...inside]);
+      }
+      this.boxA = this.boxB = null;
+    }
     if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (!this.moved && g) this.onGuide?.(g); }
     if (was === Drag.PIN && !this.moved) this.pinInfo();
     this.moved = false;

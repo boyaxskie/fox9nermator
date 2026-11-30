@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.4.9';
+export const VERSION = '1.5.0';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -146,6 +146,7 @@ class App {
     const v = this.view = new SimView($('#sim'), this.s);
 
     v.onStatus = t => { this.status.textContent = t; };
+    v.onMulti = () => this.syncGroup();
     v.onEditDistance = m => this.editDistance(m);
     v.onMeasures = txt => { this.calcText.textContent = txt; this.calcText.hidden = txt === ''; };
     v.onSelect = () => this.syncSel();
@@ -273,6 +274,24 @@ class App {
       this.repeatBtn('↻', nud(z, z, () => -this.angStep)), this.repeatBtn('↺', nud(z, z, () => this.angStep)),
       this.mmStepBtn, this.angStepBtn);
     this.selBox = el('div', { id: 'selbox' }, el('div', { class: 'row' }, this.selName, selBtns), rowXY, rowA);
+    // ☐ Select: buttons for all chosen parts
+    const gmv = (dx, dy) => () => { if (this.view.multi.size) { this.view.groupMove(dx() , dy()); this.view.commitEdit(); } };
+    const grt = (s) => () => { if (this.view.multi.size) { this.view.groupRotate(s * this.angStep * Math.PI / 180); this.view.commitEdit(); } };
+    this.grpName = el('span', { class: 'selname', text: '' });
+    this.grpLock = B('🔒 Lock all', () => {
+      const ms = this.view.groupMembers(), lock = !ms.every(b => b.fixed);
+      for (const b of ms) b.fixed = lock; this.view.commitEdit(); this.syncGroup();
+      this.say(lock ? `${ms.length} parts locked.` : `${ms.length} parts unlocked.`);
+    });
+    this.grpBox = el('div', { id: 'grpbox', hidden: true },
+      el('div', { class: 'row' }, this.grpName,
+        B('⧉ Copy all', () => { const ms = this.view.groupMembers(); if (!ms.length) return; const cs = this.s.duplicateGroup(ms); this.view.setMulti(cs.map(b => b.id)); this.view.commitEdit(); this.say(`${cs.length} parts copied with their pins. The copies are chosen now: drag them into place.`); }),
+        this.grpLock,
+        B('🗑 Delete all', () => { const ms = this.view.groupMembers(); if (!ms.length) return; this.confirm(`Delete these ${ms.length} parts and their joints?`, () => { for (const b of ms) this.s.remove(b); this.view.setMulti([]); this.view.select(null); this.view.commitEdit(); this.say(`${ms.length} parts deleted. Undo brings them back.`); }); }),
+        B('✖ Clear', () => { this.view.setMulti([]); this.say('Nothing chosen. Tap parts or drag a box.'); })),
+      el('div', { class: 'row' },
+        this.repeatBtn('◀', gmv(() => -stepMm(), z)), this.repeatBtn('▶', gmv(stepMm, z)), this.repeatBtn('▼', gmv(z, () => -stepMm())), this.repeatBtn('▲', gmv(z, stepMm)),
+        this.repeatBtn('↻', grt(-1)), this.repeatBtn('↺', grt(1))));
 
     // tools row
     this.cleanBtn = B('', () => {
@@ -301,7 +320,7 @@ class App {
       B('New', () => this.confirm('Clear everything?', () => { this.s.clear(); this.view.select(null); this.view.commitEdit(); this.view.fit(); this.forgetProjectName(); })),
       B('Demo', () => this.confirm('Replace with the demo?', () => { this.s.buildDemo(); this.view.select(null); this.view.commitEdit(); this.view.fit(); this.forgetProjectName(); })));
 
-    const panel = el('div', { id: 'panel' }, this.calcText, this.status, this.selBox, tools, adds);
+    const panel = el('div', { id: 'panel' }, this.calcText, this.status, this.selBox, this.grpBox, tools, adds);
     const app = $('#app');
     app.append(this.titleBar, el('div', { id: 'stage' }, el('canvas', { id: 'sim' }), this.zoomButtons()), panel);
   }
@@ -382,7 +401,18 @@ class App {
     document.title = `${this.projectName ?? 'Untitled'} · fox9nerMator`;
   }
   forgetProjectName() { this.projectName = null; store.del('projectName'); this.syncTitle(); }
-  setTool(t) { this.view.tool = t; this.markTool(t); }
+  setTool(t) {
+    this.view.tool = t; this.markTool(t);
+    if (t === Tool.SELECT) { const b = this.selected(); this.view.select(null); if (b && !this.view.multi.size) this.view.setMulti([b.id]); }
+    else if (this.view.multi.size) this.view.setMulti([]);
+    this.syncGroup();
+  }
+  syncGroup() {
+    const ms = this.view.groupMembers(), on = this.view.tool === Tool.SELECT && ms.length > 0;
+    this.grpBox.hidden = !on; if (!on) return;
+    this.grpName.textContent = `${ms.length} part${ms.length > 1 ? 's' : ''}`;
+    this.grpLock.textContent = ms.every(b => b.fixed) ? '🔓 Unlock all' : '🔒 Lock all';
+  }
   markTool(t) { for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === t); }
 
   syncSel() {
