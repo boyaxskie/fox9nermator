@@ -21,7 +21,7 @@ export const Tool = Object.freeze({
 });
 export const TOOLS = [Tool.MOVE, Tool.SELECT, Tool.PIN, Tool.SLIDE, Tool.SLOT, Tool.MESH, Tool.BELT, Tool.WELD, Tool.CUT, Tool.CORNER, Tool.LOCK, Tool.TRACE, Tool.MEASURE, Tool.DELETE];
 
-const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6, GUIDE: 7, MDOT: 8, GROUP: 9, BOX: 10, GROUPROT: 11 };
+const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6, GUIDE: 7, MDOT: 8, GROUP: 9, BOX: 10, GROUPROT: 11, GSNAP: 12 };
 
 const C = {
   bg: '#14171C', minor: '#1E232A', major: '#2B323B', axis: '#46505C', gridText: '#6B7683',
@@ -302,6 +302,23 @@ export class SimView {
   }
   // a chosen guide: nudge buttons + its row in the panel; choosing a part (or empty space) lets go of it
   selectGuide(g) { this.selGuide = g; if (g && this.selected) this.select(null); this.onGuideSel?.(g); this.invalidate(); }
+  // the part's edge (or center) closest to the guide goes exactly onto it: left of a vertical guide → its right edge, below a horizontal one → its top edge… Only the position changes; the guide stays chosen for the next part.
+  edgeToGuide(b, g) {
+    if (this.isLocked(b)) { this.status(this.lockedMsg(b)); return; }
+    const ms = this.s.weldGroupOf(b);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const m of ms) for (const q of Exporter.outlinePts(m)) { const p = m.toWorld(q.x, q.y); x0 = min(x0, p.x); y0 = min(y0, p.y); x1 = max(x1, p.x); y1 = max(y1, p.y); }
+    const lo = g.v ? x0 : y0, hi = g.v ? x1 : y1, mid = (lo + hi) / 2;
+    let what, d;
+    // whichever is closest to the guide: the low edge, the high edge or the center
+    [what, d] = [[g.v ? 'left edge' : 'bottom edge', g.at - lo], [g.v ? 'right edge' : 'top edge', g.at - hi], ['center', g.at - mid]].sort((p, q) => abs(p[1]) - abs(q[1]))[0];
+    const before = g.v ? b.x : b.y;
+    if (abs(d) > 1e-9) this.nudge(b, g.v ? d : 0, g.v ? 0 : d, 0);
+    const got = (g.v ? b.x : b.y) - before, u = (v) => `${this.num(Units.toUser(abs(v)))} ${Units.inch ? 'in' : 'mm'}`;
+    const short = abs(d - got) > 0.01;
+    this.status(`${b.name}: ${what} on G${g.id}${abs(d) < 1e-9 ? ' (already there)' : ` (moved ${u(got)})`}${short ? `, ${u(d - got)} short: blocked or held by a joint` : ''}. Tap the next part, or empty space to let go of G${g.id}.`);
+    this.invalidate();
+  }
   nudgeGuide(g, d) {
     const r = g.ref != null ? this.s.guideById(g.ref) : null;
     if (r) g.off += d; else g.at += d;
@@ -1334,6 +1351,7 @@ export class SimView {
       }
       this.invalidate(); return;
     }
+    if (this.selGuide && this._tool === Tool.MOVE) { const b = this.hitAll(w)[0]; if (b) { this.drag = Drag.GSNAP; this.gsnapB = b; return; } }
     if ((this._tool === Tool.MOVE || (this._tool === Tool.MEASURE && !this.mPending?.length)) && this.grabDot(x, y)) { this.drag = Drag.MDOT; this.invalidate(); return; }
     if (this._tool === Tool.MOVE) {
       const sel = this.selected, h = sel ? this.handleWorld(sel) : null;
@@ -1378,6 +1396,13 @@ export class SimView {
       case Drag.BODY: if (sel) { const sn = this.snapToGuides(sel, this.grabLx, this.grabLy, w); this.movePoint(sel, this.grabLx, this.grabLy, sn.w.x, sn.w.y, 12); this.guideSay(sel, sn.hit); this.liveChange(); } break;
       case Drag.GUIDE: { const g = this.guideHot, step = Units.inch ? 25.4 / 100 : 0.5, at = Math.round((g.v ? w.x : w.y) / step) * step; const r = g.ref != null ? this.s.guideById(g.ref) : null; if (r) g.off = at - r.at; else g.at = at; this.s.updateGuides(); this.status(`${this.guideLabel(g)}. Tap it to type a spot or delete it.`); this.liveChange(); } break;
       case Drag.MDOT: this.dragDot(w); break;
+      case Drag.GSNAP: {                                  // dragging a part while a guide is chosen: just drag the part
+        const b = this.gsnapB; this.gsnapB = null; this.selectGuide(null);
+        if (!b || this.isLocked(b)) { this.drag = Drag.PAN; break; }
+        this.select(b); this.ignore = Collision.overlappingPairs(this.s);
+        const d0 = this.world(this.downX, this.downY), l = b.toLocal(d0.x, d0.y); this.grabLx = l.x; this.grabLy = l.y; this.drag = Drag.BODY;
+        break;
+      }
       case Drag.GROUP: {
         if (!this.multi.has(this.grpHit.id)) this.toggleMulti(this.grpHit);       // dragging a part that isn't chosen yet adds it
         const [dx, dy] = this.groupSnap(w.x - this.grpLast.x, w.y - this.grpLast.y);
@@ -1414,10 +1439,11 @@ export class SimView {
       const dbl = now - this.lastTapT < 320 && hypot(x - this.lastTapX, y - this.lastTapY) < 30;
       this.lastTapT = now; this.lastTapX = x; this.lastTapY = y;
       if (dbl && this.hitAll(this.world(x, y)).length === 0 && this._tool === Tool.MOVE) { this.fit(); this.lastTapT = 0; }
-      else if (was !== Drag.MDOT && was !== Drag.GROUP && was !== Drag.BOX && was !== Drag.GROUPROT) this.onTap(x, y, was);
+      else if (was !== Drag.MDOT && was !== Drag.GROUP && was !== Drag.BOX && was !== Drag.GROUPROT && was !== Drag.GSNAP) this.onTap(x, y, was);
     }
     if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED || was === Drag.PIN || was === Drag.GUIDE || was === Drag.MDOT)) this.onCommit?.();
     if (was === Drag.MDOT) { if (!this.moved && this.dotDrag) this.dotTapped(); this.dotDrag = null; }
+    if (was === Drag.GSNAP) { if (!this.moved && this.gsnapB && this.selGuide) this.edgeToGuide(this.gsnapB, this.selGuide); this.gsnapB = null; }
     if (was === Drag.GROUP && !this.moved) this.toggleMulti(this.grpHit);
     if ((was === Drag.GROUP || was === Drag.GROUPROT) && this.moved) this.onCommit?.();
     if (was === Drag.BOX) {
