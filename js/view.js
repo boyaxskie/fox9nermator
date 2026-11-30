@@ -179,7 +179,7 @@ export class SimView {
           case MK.TRACECROSS: return 'Trace crossing: tap a distance line.';
           default: return this.mRefs.length === 0 ? 'Gap: tap the 1st part.' : 'Tap the 2nd part.';
         }
-      case Tool.DELETE: return 'Tap a joint or a part to delete it.';
+      case Tool.DELETE: return 'Tap a joint, a part or a measurement (its dot or line) to delete it.';
     }
     return '';
   }
@@ -655,22 +655,35 @@ export class SimView {
     if (g.v) { a.lx = g.at; a.ly = hs[0] ? hs[0].at : w.y; } else { a.ly = g.at; a.lx = w.x; }
     return a;
   }
+  // every Measure dot can be dragged (Move or Measure tool); it lets go of the part it was on.
+  // Dropped near a guide it rides on the guide, on a part's hole / corner it sticks there, else it stays put on the board.
   grabDot(px, py) {
-    for (const m of this.s.measures) for (const a of m.pts) if (a.guide != null) {
-      const p = this.s.anchorWorld(a); if (p && hypot(this.sx(p.x) - px, this.sy(p.y) - py) < 16) { this.dotDrag = { a, m }; return true; }
-    }
-    return false;
+    let best = null, bestD = 16;
+    for (const m of this.s.measures) m.pts.forEach((a, k) => {
+      const p = this.s.anchorWorld(a); if (!p) return;
+      const d = hypot(this.sx(p.x) - px, this.sy(p.y) - py);
+      if (d < bestD) { bestD = d; best = { m, k }; }
+    });
+    if (!best) return false;
+    this.dotDrag = best; return true;
   }
-  // slide a dot along its guide; it snaps onto a crossing guide when close
   dragDot(w) {
-    const { a, m } = this.dotDrag, g = this.s.guideById(a.guide); if (!g) return;
-    let t = g.v ? w.y : w.x;
-    for (const q of this.s.guides) if (q.v !== g.v && abs(q.at - t) < 8 / this.scale) t = q.at;
-    if (g.v) a.ly = t; else a.lx = t;
+    const { m, k } = this.dotDrag;
+    let a = this.guideAnchor(w);
+    if (a) { const g = this.s.guideById(a.guide); for (const q of this.s.guides) if (q.v !== g.v && abs(q.at - (g.v ? a.ly : a.lx)) < 8 / this.scale) { if (g.v) a.ly = q.at; else a.lx = q.at; } }
+    else { const sn = this.measureSnap(w); a = sn ? this.s.anchorAt(sn[0], sn[1]) : new Anchor(-1, w.x, w.y); }
+    m.pts[k] = a;
     MeasureCalc.update(this.s);
     const ab = m.kind === MK.DIST ? MeasureCalc.distPts(this.s, m) : null;
     if (ab) { const [p, q] = ab, dx = abs(q.x - p.x), dy = abs(q.y - p.y), u = (v) => String(+Units.toUser(v).toFixed(Units.inch ? 3 : 2)); this.status(`${m.name}: c ${u(hypot(dx, dy))} · a ${u(dx)} · b ${u(dy)} ${Units.inch ? 'in' : 'mm'} · ∠ ${(atan2(dy, dx) * 180 / PI).toFixed(1)}° from flat`); }
+    else this.status(`${m.name}: dot moved.`);
     this.liveChange();
+  }
+  // tap a dot (no drag): delete that measurement
+  dotTapped() {
+    const { m } = this.dotDrag;
+    const kill = () => { this.s.measures.splice(this.s.measures.indexOf(m), 1); this.done(); this.status(`${m.name} deleted. Undo brings it back.`); };
+    if (this.onChoose) this.onChoose(`${m.name}`, [`🗑 Delete ${m.name}`], i => { if (i === 0) kill(); }); else kill();
   }
   anchorFor(w, hits) {
     const ga = this.guideAnchor(w); if (ga) return ga;
@@ -1206,7 +1219,7 @@ export class SimView {
     this.drag = Drag.PAN;
     // right / middle mouse button always pans
     if (e.pointerType === 'mouse' && e.button !== 0) { this.invalidate(); return; }
-    if ((this._tool === Tool.MOVE || this._tool === Tool.MEASURE) && this.grabDot(x, y)) { this.drag = Drag.MDOT; this.invalidate(); return; }
+    if ((this._tool === Tool.MOVE || (this._tool === Tool.MEASURE && !this.mPending?.length)) && this.grabDot(x, y)) { this.drag = Drag.MDOT; this.invalidate(); return; }
     if (this._tool === Tool.MOVE) {
       const sel = this.selected, h = sel ? this.handleWorld(sel) : null;
       if (sel && h && !sel.fixed && hypot(this.sx(h.x) - x, this.sy(h.y) - y) < 26) {
@@ -1278,10 +1291,10 @@ export class SimView {
       const dbl = now - this.lastTapT < 320 && hypot(x - this.lastTapX, y - this.lastTapY) < 30;
       this.lastTapT = now; this.lastTapX = x; this.lastTapY = y;
       if (dbl && this.hitAll(this.world(x, y)).length === 0 && this._tool === Tool.MOVE) { this.fit(); this.lastTapT = 0; }
-      else this.onTap(x, y, was);
+      else if (was !== Drag.MDOT) this.onTap(x, y, was);
     }
     if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED || was === Drag.PIN || was === Drag.GUIDE || was === Drag.MDOT)) this.onCommit?.();
-    if (was === Drag.MDOT) this.dotDrag = null;
+    if (was === Drag.MDOT) { if (!this.moved && this.dotDrag) this.dotTapped(); this.dotDrag = null; }
     if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (!this.moved && g) this.onGuide?.(g); }
     if (was === Drag.PIN && !this.moved) this.pinInfo();
     this.moved = false;
@@ -1523,6 +1536,10 @@ export class SimView {
       }
       case Tool.MEASURE: this.measureTap(px, py, w, hits); break;
       case Tool.DELETE: {
+        if (this.grabDot(px, py) || this.distLineNear(px, py, 14)) {
+          const m = this.dotDrag?.m ?? this.distLineNear(px, py, 14); this.dotDrag = null;
+          s.measures.splice(s.measures.indexOf(m), 1); this.status(`${m.name} deleted.`); this.done(); return;
+        }
         const j = this.jointNear(px, py) ?? this.beltNear(px, py);
         if (j) { s.joints.splice(s.joints.indexOf(j), 1); this.status('Joint deleted.'); this.done(); return; }
         const b = hits[0]; if (!b) { this.status('Tap a joint or a part.'); return; }
