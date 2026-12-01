@@ -304,7 +304,7 @@ export class SimView {
   // a chosen guide: nudge buttons + its row in the panel; choosing a part (or empty space) lets go of it
   selectGuide(g) { if (g) this.target = null; this.selGuide = g; if (g && this.selected) this.select(null); this.onGuideSel?.(g); this.invalidate(); }
   // the part's edge (or center) closest to the guide goes exactly onto it: left of a vertical guide → its right edge, below a horizontal one → its top edge… Only the position changes; the guide stays chosen for the next part.
-  edgeToGuide(b, g) {
+  edgeToGuide(b, g, center = false) {
     if (this.isLocked(b)) { this.status(this.lockedMsg(b)); return; }
     const ms = this.s.weldGroupOf(b);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -312,7 +312,8 @@ export class SimView {
     const lo = g.v ? x0 : y0, hi = g.v ? x1 : y1, mid = (lo + hi) / 2;
     let what, d;
     // whichever is closest to the guide: the low edge, the high edge or the center
-    [what, d] = [[g.v ? 'left edge' : 'bottom edge', g.at - lo], [g.v ? 'right edge' : 'top edge', g.at - hi], ['center', g.at - mid]].sort((p, q) => abs(p[1]) - abs(q[1]))[0];
+    if (center) { what = 'center (+)'; d = g.at - (g.v ? b.x : b.y); }        // tapped its + mark: the center itself goes onto the guide
+    else [what, d] = [[g.v ? 'left edge' : 'bottom edge', g.at - lo], [g.v ? 'right edge' : 'top edge', g.at - hi], ['center', g.at - mid]].sort((p, q) => abs(p[1]) - abs(q[1]))[0];
     const before = g.v ? b.x : b.y;
     if (abs(d) > 1e-9) this.nudge(b, g.v ? d : 0, g.v ? 0 : d, 0);
     const got = (g.v ? b.x : b.y) - before, u = (v) => `${this.num(Units.toUser(abs(v)))} ${Units.inch ? 'in' : 'mm'}`;
@@ -1391,7 +1392,9 @@ export class SimView {
     }
     if (this.selGuide && this._tool === Tool.MOVE) {
       if (this.grabPin(x, y)) { this.drag = Drag.GSNAP; this.gsnapPin = true; this.gsnapB = null; return; }      // a pin: it goes onto the guide
-      const b = this.hitAll(w)[0]; if (b) { this.drag = Drag.GSNAP; this.gsnapPin = false; this.gsnapB = b; return; }
+      // the part whose + is under the finger wins (its center goes onto the guide), else the part under the finger (its nearest edge)
+      const plus = this.s.bodies.find(q => !q.cut && hypot(this.sx(q.x) - x, this.sy(q.y) - y) < 16);
+      const b = plus ?? this.hitAll(w)[0]; if (b) { this.drag = Drag.GSNAP; this.gsnapPin = false; this.gsnapB = b; this.gsnapPlus = !!plus; return; }
     }
     if ((this._tool === Tool.MOVE || (this._tool === Tool.MEASURE && !this.mPending?.length)) && this.grabDot(x, y)) { this.drag = Drag.MDOT; this.invalidate(); return; }
     if (this._tool === Tool.MOVE) {
@@ -1489,7 +1492,7 @@ export class SimView {
     }
     if (this.moved && (was === Drag.BODY || was === Drag.ROTATE || was === Drag.FIXED || was === Drag.PIN || was === Drag.GUIDE || was === Drag.MDOT)) this.onCommit?.();
     if (was === Drag.MDOT) { if (!this.moved && this.dotDrag) this.dotTapped(); this.dotDrag = null; }
-    if (was === Drag.GSNAP) { if (!this.moved && this.selGuide) { if (this.gsnapPin) this.pinToGuide(this.selGuide); else if (this.gsnapB) this.edgeToGuide(this.gsnapB, this.selGuide); } this.gsnapB = null; this.gsnapPin = false; }
+    if (was === Drag.GSNAP) { if (!this.moved && this.selGuide) { if (this.gsnapPin) this.pinToGuide(this.selGuide); else if (this.gsnapB) this.edgeToGuide(this.gsnapB, this.selGuide, this.gsnapPlus); } this.gsnapB = null; this.gsnapPin = false; }
     if (was === Drag.GROUP && !this.moved) this.toggleMulti(this.grpHit);
     if ((was === Drag.GROUP || was === Drag.GROUPROT) && this.moved) this.onCommit?.();
     if (was === Drag.BOX) {
