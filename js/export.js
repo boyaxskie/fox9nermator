@@ -197,7 +197,9 @@ export const Exporter = {
   // on the web it is a real polygon union (polygon-clipping). Set to null to disable.
   union: polygonUnion,
 
-  build(s, parts, holeDia, bedWidth = 280.0) {
+  // holeDia 0 = each pin's own size + bolt clearance (pinDia(j) gives the bolt size)
+  clearance(d) { const t = { 3: 3.4, 4: 4.5, 5: 5.5, 6: 6.6, 8: 9.0, 10: 11.0 }[+d.toFixed(2)]; return t ?? d + 0.5; },
+  build(s, parts, holeDia, bedWidth = 280.0, pinDia = null) {
     const notes = [];
     const done = new Set();
     const pieces = [];
@@ -249,27 +251,28 @@ export const Exporter = {
       // holes and slots
       const ids = new Set(group.map((it) => it.id));
       const holes = [];
-      const addHole = (p) => { if (!holes.some((it) => Math.hypot(it.x - p.x, it.y - p.y) < 0.01)) holes.push(p); };
+      const holeOf = (j) => (holeDia > 0 ? holeDia : Exporter.clearance(pinDia ? pinDia(j) : (j.dia > 0 ? j.dia : 5)));
+      const addHole = (p, d) => { if (!holes.some((it) => Math.hypot(it.p.x - p.x, it.p.y - p.y) < 0.01)) holes.push({ p, d }); };
       for (const j of s.joints) {
         const A = s.byId(j.a);
         const B = j.b >= 0 ? s.byId(j.b) : null;
         switch (j.kind) {
           case JointKind.PIN:
-            if (A != null && ids.has(A.id)) addHole(toMain(A, new P2(j.ax, j.ay)));
-            if (B != null && ids.has(B.id)) addHole(toMain(B, new P2(j.bx, j.by)));
+            if (A != null && ids.has(A.id)) addHole(toMain(A, new P2(j.ax, j.ay)), holeOf(j));
+            if (B != null && ids.has(B.id)) addHole(toMain(B, new P2(j.bx, j.by)), holeOf(j));
             break;
           case JointKind.SLOT:
-            if (A != null && ids.has(A.id)) addHole(toMain(A, new P2(j.ax, j.ay)));
+            if (A != null && ids.has(A.id)) addHole(toMain(A, new P2(j.ax, j.ay)), holeOf(j));
             // groove through the middle of a plate = a slot you cut
             if (B != null && ids.has(B.id) && B.type === BodyType.RECT && Math.abs(j.by) < 1e-6) {
               const x0 = Math.max(j.lo, -B.w / 2 + B.h / 2); const x1 = Math.min(j.hi, B.w / 2 - B.h / 2);
-              if (x1 > x0) cuts.push(new Poly(slotPts(x0, x1, 0.0, holeDia).map((it) => toMain(B, it)), HOLES));
+              if (x1 > x0) cuts.push(new Poly(slotPts(x0, x1, 0.0, holeOf(j)).map((it) => toMain(B, it)), HOLES));
             }
             break;
           default: break;
         }
       }
-      holes.forEach((it) => cuts.push(new Circ(it, holeDia / 2, HOLES)));
+      holes.forEach((it) => cuts.push(new Circ(it.p, it.d / 2, HOLES)));
       pieces.push(new Piece(group.length > 1 ? `${main.name} (welded)` : main.name, cuts));
     }
 

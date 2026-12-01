@@ -394,7 +394,7 @@ export class SimView {
     c.save(); c.setLineDash([]);
     const r = 6;
     c.beginPath();
-    for (const b of this.s.bodies) { if (b.cut) continue; const x = Math.round(this.sx(b.x)) + 0.5, y = Math.round(this.sy(b.y)) + 0.5; c.moveTo(x - r, y); c.lineTo(x + r, y); c.moveTo(x, y - r); c.lineTo(x, y + r); }
+    for (const b of this.s.bodies) { if (b.cut) continue; const x = this.sx(b.x), y = this.sy(b.y); /* exact spot, no pixel rounding: lines up with a pin there */ c.moveTo(x - r, y); c.lineTo(x + r, y); c.moveTo(x, y - r); c.lineTo(x, y + r); }
     c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = 3.5; c.stroke();         // dark halo, then white: visible on any color
     c.strokeStyle = '#FFFFFF'; c.lineWidth = 1.5; c.stroke();
     c.restore();
@@ -685,12 +685,15 @@ export class SimView {
       default: return min(b.w, b.h);
     }
   }
-  pinRadiusMm(j) {
+  // a pin is a real bolt: its own size if set (M3…M10), else 5 mm, at most half the thinner part, never under 3 mm
+  pinDiaMm(j) {
+    if (j.dia > 0) return j.dia;
     const A = this.s.byId(j.a), B = j.b >= 0 ? this.s.byId(j.b) : null;
     const ts = [A, B].filter(Boolean).map(x => this.thickness(x));
-    return (ts.length ? min(...ts) : 10) * 0.3;
+    return max(3, min(5, (ts.length ? min(...ts) : 10) * 0.5));
   }
-  pinRadiusPx(j) { return max(this.pinRadiusMm(j) * this.scale, 2.5); }
+  pinRadiusMm(j) { return this.pinDiaMm(j) / 2; }
+  pinRadiusPx(j) { return max(this.pinRadiusMm(j) * this.scale, 2); }
 
   circle(c, x, y, r, fillCol, strokeCol, lw) {
     c.beginPath(); c.arc(x, y, r, 0, 2 * PI);
@@ -1269,7 +1272,7 @@ export class SimView {
     return true;
   }
   // ---------- target: a part's + or a pin; then tapping guides brings them onto it ----------
-  setTarget(t) { this.target = t; if (t) { this.selectGuide(null); const p = this.targetPoint(); this.status(`${this.targetName()} chosen (X ${this.num(Units.toUser(p.x))}, Y ${this.num(Units.toUser(p.y))}). Tap a guide to bring it here; tap empty space when done.`); } this.invalidate(); }
+  setTarget(t) { this.target = t; if (!t || t.kind !== 'pin') this.onPinSel?.(null); if (t) { this.selectGuide(null); const p = this.targetPoint(); this.status(`${this.targetName()} chosen (X ${this.num(Units.toUser(p.x))}, Y ${this.num(Units.toUser(p.y))}). Tap a guide to bring it here; tap empty space when done.`); } this.invalidate(); }
   targetPoint() {
     const t = this.target; if (!t) return null;
     if (t.kind === 'pin') return this.s.joints.includes(t.j) ? this.s.jointWorldPoint(t.j) : null;
@@ -1318,12 +1321,13 @@ export class SimView {
     this.pinInfo(p);
     this.liveChange();
   }
+  pinSizeName(j) { const d = this.pinDiaMm(j), m = { 3: 'M3', 4: 'M4', 5: 'M5', 6: 'M6', 8: 'M8', 10: 'M10' }[+d.toFixed(2)]; return m ? `${m}${j.dia > 0 ? '' : ' (auto)'}` : `${this.num(Units.toUser(d))}${Units.inch ? ' in' : ' mm'}`; }
   // where the pin sits on each part: from the part's end along its length, and from its center line
   pinInfo(p) {
     const pd = this.pinDrag; if (!pd) return;
     p ??= this.s.jointWorldPoint(pd.bolt[0]);
     const f = (v) => String(+Units.toUser(v).toFixed(Units.inch ? 3 : 1));
-    this.status('Pin: ' + pd.parts.map(b => { const l = b.toLocal(p.x, p.y); return `${b.name} ${f(l.x + b.w / 2)} from its left end${abs(l.y) > 0.05 ? `, ${f(l.y)} off center` : ''}`; }).join(' · ') + ` ${Units.label}. Drag the pin to move it.`);
+    this.status(`Pin ${this.pinSizeName(pd.bolt[0])}: ` + pd.parts.map(b => { const l = b.toLocal(p.x, p.y); return `${b.name} ${f(l.x + b.w / 2)} from its left end${abs(l.y) > 0.05 ? `, ${f(l.y)} off center` : ''}`; }).join(' · ') + ` ${Units.label}. Drag the pin to move it.`);
   }
   jointNear(px, py) {
     let best = null, bestD = 18;
@@ -1504,7 +1508,7 @@ export class SimView {
       this.boxA = this.boxB = null;
     }
     if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (g && !this.moved && this.target) this.guideToTarget(g); else if (g) this.selectGuide(g); }
-    if (was === Drag.PIN && !this.moved) { this.pinInfo(); if (!this.selGuide) this.setTarget({ kind: 'pin', j: this.pinDrag.bolt[0] }); }
+    if (was === Drag.PIN && !this.moved) { if (!this.selGuide) this.setTarget({ kind: 'pin', j: this.pinDrag.bolt[0] }); this.pinInfo(); this.onPinSel?.(this.pinDrag.bolt); }
     this.moved = false;
     this.invalidate();
     this.ensureSprings();
@@ -1553,7 +1557,7 @@ export class SimView {
         else if (was === Drag.PAN && hits[0] && this.isLocked(hits[0])) this.status(this.lockedMsg(hits[0]));
         else if (was === Drag.PAN && hits.length === 0) {
           const bj = this.beltNear(px, py);
-          if (bj) this.status(this.beltInfo(bj)); else { this.select(null); if (this.selGuide) this.selectGuide(null); if (this.target) { this.target = null; this.status('Done.'); } }
+          if (bj) this.status(this.beltInfo(bj)); else { this.select(null); if (this.selGuide) this.selectGuide(null); if (this.target) { this.target = null; this.onPinSel?.(null); this.status('Done.'); } }
         }
         break;
       }

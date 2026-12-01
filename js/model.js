@@ -1063,6 +1063,7 @@ export class Scene {
       ax: num(j.ax), ay: num(j.ay), bx: num(j.bx), by: num(j.by),
       c: num(j.c), lo: num(j.lo), hi: num(j.hi), phi: num(j.phi),
       spring: j.spring, rest: num(j.rest), sol: j.sol,
+      ...(j.dia > 0 ? { dia: num(j.dia) } : {}),
     }));
     o.measures = this.measures.map((m) => ({
       kind: m.kind, num: m.num, refA: m.refA, refB: m.refB,
@@ -1117,6 +1118,7 @@ export class Scene {
         j.spring = optInt(jo, 'spring', 0);
         j.rest = optDouble(jo, 'rest', 0.0);
         j.sol = optInt(jo, 'sol', 0);
+        { const d = optDouble(jo, 'dia', 0); if (d > 0) j.dia = d; }
         nj.push(j);
       }
       for (const b of nb) {

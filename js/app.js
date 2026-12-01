@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.5.6';
+export const VERSION = '1.5.8';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -148,6 +148,7 @@ class App {
     v.onStatus = t => { this.status.textContent = t; };
     v.onMulti = () => this.syncGroup();
     v.onGuideSel = (g) => this.syncGuide(g);
+    v.onPinSel = (bolt) => this.syncPin(bolt);
     v.onEditDistance = m => this.editDistance(m);
     v.onMeasures = txt => { this.calcText.textContent = txt; this.calcText.hidden = txt === ''; };
     v.onSelect = () => this.syncSel();
@@ -288,6 +289,15 @@ class App {
         B('Measure from ▾', () => { const g = this.view.selGuide; if (g) this.editGuide(g); }),
         B('🗑 Delete', () => { const g = this.view.selGuide; if (!g) return; this.s.removeGuide(g); this.view.selectGuide(null); this.view.commitEdit(); this.view.invalidate(); this.say(`G${g.id} deleted.`); }),
         B('✖ Done', () => this.view.selectGuide(null))));
+    // a tapped pin: its real bolt size (M3 … M10, or typed, never under 3 mm)
+    this.pnName = el('span', { class: 'selname', text: 'Pin' });
+    const setDia = (d) => { const bolt = this.pinBolt; if (!bolt) return; for (const j of bolt) { if (d > 0) j.dia = d; else delete j.dia; } this.view.commitEdit(); this.view.invalidate(); this.syncPin(bolt); this.say(`Pin size ${this.view.pinSizeName(bolt[0])}.`); };
+    this.pnBtns = [3, 4, 5, 6, 8, 10].map(d => B(`M${d}`, () => setDia(d)));
+    this.pnBox = el('div', { id: 'pnbox', hidden: true },
+      el('div', { class: 'row' }, this.pnName, ...this.pnBtns),
+      el('div', { class: 'row' },
+        B('Size…', () => this.askStep(`Pin diameter (${Units.label}, 3 mm or more)`, +Units.toUser(this.view.pinDiaMm(this.pinBolt[0])).toFixed(3), Units.inch ? [0.125, 0.1875, 0.25, 0.3125] : [3, 4, 5, 6, 8, 10], v => { const d = Units.fromUser(v); if (d < 3 - 1e-9) { this.say('The smallest pin is 3 mm.'); return; } setDia(d); })),
+        B('Auto', () => setDia(0))));
     // ☐ Select: buttons for all chosen parts
     const gmv = (dx, dy) => () => { if (this.view.multi.size) { this.view.groupMove(dx() , dy()); this.view.commitEdit(); } };
     const grt = (s) => () => { if (this.view.multi.size) { this.view.groupRotate(s * this.angStep * Math.PI / 180); this.view.commitEdit(); } };
@@ -334,7 +344,7 @@ class App {
       B('New', () => this.confirm('Clear everything?', () => { this.s.clear(); this.view.select(null); this.view.commitEdit(); this.view.fit(); this.forgetProjectName(); })),
       B('Demo', () => this.confirm('Replace with the demo?', () => { this.s.buildDemo(); this.view.select(null); this.view.commitEdit(); this.view.fit(); this.forgetProjectName(); })));
 
-    const panel = el('div', { id: 'panel' }, this.calcText, this.status, this.selBox, this.grpBox, this.gdBox, tools, adds);
+    const panel = el('div', { id: 'panel' }, this.calcText, this.status, this.selBox, this.grpBox, this.gdBox, this.pnBox, tools, adds);
     const app = $('#app');
     app.append(this.titleBar, el('div', { id: 'stage' }, el('canvas', { id: 'sim' }), this.zoomButtons()), panel);
   }
@@ -420,6 +430,12 @@ class App {
     if (t === Tool.SELECT) { const b = this.selected(); this.view.select(null); if (b && !this.view.multi.size) this.view.setMulti([b.id]); }
     else if (this.view.multi.size) this.view.setMulti([]);
     this.syncGroup();
+  }
+  syncPin(bolt) {
+    this.pinBolt = bolt; this.pnBox.hidden = !bolt; if (!bolt) return;
+    const d = this.view.pinDiaMm(bolt[0]);
+    this.pnName.textContent = `Pin ${this.view.pinSizeName(bolt[0])}`;
+    this.pnBtns.forEach((b, i) => b.classList.toggle('on', bolt[0].dia > 0 && Math.abs([3, 4, 5, 6, 8, 10][i] - d) < 1e-6));
   }
   syncGuide(g) {
     g = g ?? this.view.selGuide;
@@ -848,8 +864,10 @@ class App {
     const sizes = [3.4, 4.5, 5.5, 6.6, 8.2];
     Dialog.open({
       title: 'Pin hole size', buttons: [{ text: 'Cancel' }],
-      items: ['M3 bolt → 3.4 mm hole', 'M4 bolt → 4.5 mm hole', 'M5 bolt → 5.5 mm hole', 'M6 bolt → 6.6 mm hole', '8 mm shaft → 8.2 mm hole', 'Other size…'],
+      items: ['Each pin\'s own size (+ bolt clearance)', 'M3 bolt → 3.4 mm hole', 'M4 bolt → 4.5 mm hole', 'M5 bolt → 5.5 mm hole', 'M6 bolt → 6.6 mm hole', '8 mm shaft → 8.2 mm hole', 'Other size…'],
       onItem: i => {
+        if (i === 0) { this.askCncFormat(parts, 0); return; }
+        i -= 1;
         if (i < sizes.length) this.askCncFormat(parts, sizes[i]);
         else this.askStep(`Hole diameter (${Units.label})`, +Units.toUser(5.5).toFixed(4), Units.inch ? [0.125, 0.1875, 0.25, 0.3125] : [3, 4, 5, 6, 8], v => this.askCncFormat(parts, Units.fromUser(v)));
       },
@@ -859,11 +877,11 @@ class App {
     Dialog.open({
       title: 'File type', items: ['DXF (CAM software / CNC)', 'SVG (Inkscape / laser)'], buttons: [{ text: 'Cancel' }],
       onItem: async i => {
-        const r = Exporter.build(this.s, parts, holeMm);
+        const r = Exporter.build(this.s, parts, holeMm, undefined, (j) => this.view.pinDiaMm(j));
         if (!r.pieces.length) { this.say('Nothing to cut: rails and tubes are bought stock.'); return; }
         const dxf = i === 0;
         const text = dxf ? Exporter.toDxf(r) : Exporter.toSvg(r);
-        const summary = `${r.pieces.length} piece(s), ${r.width.toFixed(0)} × ${r.height.toFixed(0)} mm, holes ${holeMm.toFixed(1)} mm.` + (r.notes.length ? '\n\n' + r.notes.join('\n\n') : '');
+        const summary = `${r.pieces.length} piece(s), ${r.width.toFixed(0)} × ${r.height.toFixed(0)} mm, holes ${holeMm > 0 ? holeMm.toFixed(1) + ' mm' : 'per pin (bolt + clearance)'}.` + (r.notes.length ? '\n\n' + r.notes.join('\n\n') : '');
         const name = `${this.projectName ?? 'parts'}.${dxf ? 'dxf' : 'svg'}`;
         const ok = await shareOrDownload(name, text, dxf ? 'application/dxf' : 'image/svg+xml');
         if (!ok) return;

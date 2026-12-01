@@ -21,8 +21,8 @@ body { position: fixed; inset: 0; }
 #panel { background: var(--panel); padding: 4px 10px 6px; display: flex; flex-direction: column; gap: 3px; flex: 0 0 auto; max-height: 55vh; overflow-y: auto; }
 #calc { margin: 0; background: var(--bg); color: var(--warn); font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; padding: 4px 8px; max-height: 9.6em; overflow: auto; white-space: pre; border-radius: 4px; }
 #status { color: var(--dim); font-size: 12px; padding: 2px 0 3px; min-height: 1.4em; }
-#selbox[hidden], #grpbox[hidden], #gdbox[hidden], #calc[hidden] { display: none; }
-#selbox, #grpbox, #gdbox { display: flex; flex-direction: column; gap: 3px; }
+#selbox[hidden], #grpbox[hidden], #gdbox[hidden], #pnbox[hidden], #calc[hidden] { display: none; }
+#selbox, #grpbox, #gdbox, #pnbox { display: flex; flex-direction: column; gap: 3px; }
 #selname { font-weight: 700; font-size: 14px; flex: 1 1 30%; min-width: 70px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .row > .scroll { flex: 1 1 70%; }
