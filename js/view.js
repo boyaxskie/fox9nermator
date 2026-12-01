@@ -244,6 +244,7 @@ export class SimView {
     this.drawCenters(c);
     this.drawMulti(c);
     this.drawRing(c);
+    this.drawTarget(c);
 
     const tb = s.byId(s.traceBody);
     if (tb) {
@@ -301,7 +302,7 @@ export class SimView {
     c.restore();
   }
   // a chosen guide: nudge buttons + its row in the panel; choosing a part (or empty space) lets go of it
-  selectGuide(g) { this.selGuide = g; if (g && this.selected) this.select(null); this.onGuideSel?.(g); this.invalidate(); }
+  selectGuide(g) { if (g) this.target = null; this.selGuide = g; if (g && this.selected) this.select(null); this.onGuideSel?.(g); this.invalidate(); }
   // the part's edge (or center) closest to the guide goes exactly onto it: left of a vertical guide → its right edge, below a horizontal one → its top edge… Only the position changes; the guide stays chosen for the next part.
   edgeToGuide(b, g) {
     if (this.isLocked(b)) { this.status(this.lockedMsg(b)); return; }
@@ -1266,6 +1267,26 @@ export class SimView {
         this.pinDrag = { bolt, parts };
     return true;
   }
+  // ---------- target: a part's + or a pin; then tapping guides brings them onto it ----------
+  setTarget(t) { this.target = t; if (t) { this.selectGuide(null); const p = this.targetPoint(); this.status(`${this.targetName()} chosen (X ${this.num(Units.toUser(p.x))}, Y ${this.num(Units.toUser(p.y))}). Tap a guide to bring it here; tap empty space when done.`); } this.invalidate(); }
+  targetPoint() {
+    const t = this.target; if (!t) return null;
+    if (t.kind === 'pin') return this.s.joints.includes(t.j) ? this.s.jointWorldPoint(t.j) : null;
+    const b = this.s.byId(t.id); return b ? new P2(b.x, b.y) : null;
+  }
+  targetName() { const t = this.target; return t.kind === 'pin' ? 'Pin' : `${this.s.byId(t.id)?.name ?? 'Part'}'s center`; }
+  guideToTarget(g) {
+    const p = this.targetPoint(); if (!p) { this.target = null; return; }
+    const at = g.v ? p.x : p.y, r = g.ref != null ? this.s.guideById(g.ref) : null;
+    if (r) g.off = at - r.at; else g.at = at;
+    this.s.updateGuides(); this.onCommit?.(); this.invalidate();
+    this.status(`G${g.id} moved onto ${this.targetName()} (${g.v ? 'X' : 'Y'} ${this.num(Units.toUser(at))}${Units.inch ? ' in' : ''}). Tap another guide to bring it here too, or empty space when done.`);
+  }
+  drawTarget(c) {
+    const p = this.targetPoint(); if (!p) return;
+    c.save(); c.setLineDash([]); c.strokeStyle = '#7FFFD4'; c.lineWidth = 2.5;
+    c.beginPath(); c.arc(this.sx(p.x), this.sy(p.y), 13, 0, 2 * PI); c.stroke(); c.restore();
+  }
   // a chosen guide + tap on a pin: the pin goes straight across onto the guide; the parts stay put
   pinToGuide(g) {
     const { bolt, parts } = this.pinDrag; const p0 = this.s.jointWorldPoint(bolt[0]);
@@ -1385,6 +1406,9 @@ export class SimView {
         this.drag = Drag.PIN;
       } else {
         const b = this.hitAll(w)[0];
+        // pressed right on a part's + mark: a tap (no drag) makes it the target for guides
+        this.plusHit = null;
+        for (const q of this.s.bodies) if (!q.cut && hypot(this.sx(q.x) - x, this.sy(q.y) - y) < 14) { this.plusHit = q; break; }
         const g = !b ? this.guideNear(x, y) : null;
         if (g) { this.drag = Drag.GUIDE; this.guideHot = g; }
         if (b) {
@@ -1454,6 +1478,7 @@ export class SimView {
     }
     const was = this.drag;
     this.drag = Drag.NONE;
+    if (!this.moved && (was === Drag.BODY || was === Drag.PAN || was === Drag.FIXED) && this.plusHit && this._tool === Tool.MOVE && !this.selGuide) { const q = this.plusHit; this.plusHit = null; this.select(q); this.setTarget({ kind: 'center', id: q.id }); return; }
     if (!this.moved && was !== Drag.NONE) {
       // double tap on empty space = fit
       const now = performance.now();
@@ -1475,8 +1500,8 @@ export class SimView {
       }
       this.boxA = this.boxB = null;
     }
-    if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (g) this.selectGuide(g); }
-    if (was === Drag.PIN && !this.moved) this.pinInfo();
+    if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (g && !this.moved && this.target) this.guideToTarget(g); else if (g) this.selectGuide(g); }
+    if (was === Drag.PIN && !this.moved) { this.pinInfo(); if (!this.selGuide) this.setTarget({ kind: 'pin', j: this.pinDrag.bolt[0] }); }
     this.moved = false;
     this.invalidate();
     this.ensureSprings();
@@ -1525,7 +1550,7 @@ export class SimView {
         else if (was === Drag.PAN && hits[0] && this.isLocked(hits[0])) this.status(this.lockedMsg(hits[0]));
         else if (was === Drag.PAN && hits.length === 0) {
           const bj = this.beltNear(px, py);
-          if (bj) this.status(this.beltInfo(bj)); else { this.select(null); if (this.selGuide) this.selectGuide(null); }
+          if (bj) this.status(this.beltInfo(bj)); else { this.select(null); if (this.selGuide) this.selectGuide(null); if (this.target) { this.target = null; this.status('Done.'); } }
         }
         break;
       }
