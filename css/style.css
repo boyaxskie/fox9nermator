@@ -76,3 +76,7 @@ img.preview { width: 100%; max-height: 220px; object-fit: contain; background: #
 .sw { aspect-ratio: 1; border-radius: 10px; border: 2px solid rgba(255,255,255,.15); cursor: pointer; }
 .sw.on { border-color: #fff; box-shadow: 0 0 0 2px #3DDC84; }
 .b:disabled, .num:disabled { opacity: .35; cursor: not-allowed; }
+
+.edgebox { position: absolute; z-index: 5; display: flex; align-items: center; gap: 6px; background: #1E232A; border: 1px solid #3DDC97; border-radius: 10px; padding: 6px 8px; font-size: 14px; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+.edgebox .inp { width: 70px; }
+.edgebox .btn { padding: 6px 10px; }

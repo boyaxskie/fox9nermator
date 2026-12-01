@@ -245,6 +245,7 @@ export class SimView {
     this.drawMulti(c);
     this.drawRing(c);
     this.drawTarget(c);
+    this.drawEdgeSel(c);
 
     const tb = s.byId(s.traceBody);
     if (tb) {
@@ -1271,6 +1272,67 @@ export class SimView {
         this.pinDrag = { bolt, parts };
     return true;
   }
+  // ---------- one edge, measured from a pin: only that edge moves, the pins stay ----------
+  // an edge of a Rect / Tube (ends + long sides) or a Rail (ends) within 12 px of the tap
+  edgeAt(px, py) {
+    const w = this.world(px, py), tol = 12 / this.scale;
+    let best = null, bestD = tol;
+    for (const b of [...this.s.bodies].reverse()) {
+      if (b.cut || ![BodyType.RECT, BodyType.TUBE, BodyType.RAIL].includes(b.type)) continue;
+      const l = b.toLocal(w.x, w.y), hw = b.w / 2, hh = b.h / 2;
+      const cand = [['R', 'right end', abs(l.x - hw), abs(l.y) <= hh + tol], ['L', 'left end', abs(l.x + hw), abs(l.y) <= hh + tol]];
+      if (b.type !== BodyType.RAIL) cand.push(['T', 'top side', abs(l.y - hh), abs(l.x) <= hw + tol], ['B', 'bottom side', abs(l.y + hh), abs(l.x) <= hw + tol]);
+      for (const [side, name, d, ok] of cand) if (ok && d < bestD) { bestD = d; best = { b, side, name }; }
+    }
+    return best;
+  }
+  edgePoint(e, j) { const b = e.b, pl = this.pinLocal(b, j), hw = b.w / 2, hh = b.h / 2, t = { R: [hw, pl.y], L: [-hw, pl.y], T: [pl.x, hh], B: [pl.x, -hh] }[e.side]; return b.toWorld(t[0], t[1]); }
+  pinLocal(b, j) { return j.a === b.id ? new P2(j.ax, j.ay) : new P2(j.bx, j.by); }
+  edgeDist(e, j) {
+    const p = this.pinLocal(e.b, j), b = e.b;
+    return { R: b.w / 2 - p.x, L: p.x + b.w / 2, T: b.h / 2 - p.y, B: p.y + b.h / 2 }[e.side];
+  }
+  // move only that edge so it is D from the pin's center; everything fixed to the part keeps its place in the world
+  setEdgeDist(e, j, D) {
+    const b = e.b, p = this.pinLocal(b, j);
+    let w = b.w, h = b.h, dcx = 0, dcy = 0;
+    if (e.side === 'R') { w = p.x + D + b.w / 2; dcx = (w - b.w) / 2; }
+    if (e.side === 'L') { w = b.w / 2 - (p.x - D); dcx = -(w - b.w) / 2; }
+    if (e.side === 'T') { h = p.y + D + b.h / 2; dcy = (h - b.h) / 2; }
+    if (e.side === 'B') { h = b.h / 2 - (p.y - D); dcy = -(h - b.h) / 2; }
+    if (w < 1 || h < 1) return false;
+    const c = cos(b.a), sn = sin(b.a);
+    b.w = w; b.h = h; b.x += dcx * c - dcy * sn; b.y += dcx * sn + dcy * c;
+    for (const q of this.s.joints) {
+      if (q.kind === JointKind.PIN || q.kind === JointKind.WELD || q.kind === JointKind.SLOT) {
+        if (q.a === b.id) { q.ax -= dcx; q.ay -= dcy; }
+        if (q.b === b.id) { q.bx -= dcx; q.by -= dcy; }
+      } else if (q.kind === JointKind.SLIDE && q.b === b.id) q.ay -= dcy;
+    }
+    for (const m of this.s.measures) for (const a of m.pts) if (a.body === b.id && a.guide == null) { a.lx -= dcx; a.ly -= dcy; }
+    this.s.rebuildJointsOf(b);
+    this.edgeSel = null; this.edgePin = null;
+    this.onCommit?.(); this.invalidate();
+    return true;
+  }
+  drawEdgeSel(c) {
+    const e = this.edgeSel; if (!e || !this.s.bodies.includes(e.b)) return;
+    const b = e.b, hw = b.w / 2, hh = b.h / 2;
+    const ends = { R: [[hw, -hh], [hw, hh]], L: [[-hw, -hh], [-hw, hh]], T: [[-hw, hh], [hw, hh]], B: [[-hw, -hh], [hw, -hh]] }[e.side];
+    const [p, q] = ends.map(([x, y]) => b.toWorld(x, y));
+    c.save(); c.setLineDash([]); c.strokeStyle = '#3DDC97'; c.lineWidth = 6; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(this.sx(p.x), this.sy(p.y)); c.lineTo(this.sx(q.x), this.sy(q.y)); c.stroke();
+    if (this.edgePin) {
+      const pl = this.pinLocal(b, this.edgePin), pw = b.toWorld(pl.x, pl.y);
+      const tl = { R: [hw, pl.y], L: [-hw, pl.y], T: [pl.x, hh], B: [pl.x, -hh] }[e.side], tw = b.toWorld(tl[0], tl[1]);
+      const x1 = this.sx(pw.x), y1 = this.sy(pw.y), x2 = this.sx(tw.x), y2 = this.sy(tw.y);
+      c.strokeStyle = '#FFD54F'; c.fillStyle = '#FFD54F'; c.lineWidth = 2;
+      c.beginPath(); c.arc(x1, y1, 14, 0, 2 * PI); c.stroke();
+      c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+      const a = atan2(y2 - y1, x2 - x1); c.beginPath(); c.moveTo(x2, y2); c.lineTo(x2 - 9 * cos(a - 0.4), y2 - 9 * sin(a - 0.4)); c.lineTo(x2 - 9 * cos(a + 0.4), y2 - 9 * sin(a + 0.4)); c.closePath(); c.fill();
+    }
+    c.restore();
+  }
   // ---------- target: a part's + or a pin; then tapping guides brings them onto it ----------
   setTarget(t) { this.target = t; if (!t || t.kind !== 'pin') this.onPinSel?.(null); if (t) { this.selectGuide(null); const p = this.targetPoint(); this.status(`${this.targetName()} chosen (X ${this.num(Units.toUser(p.x))}, Y ${this.num(Units.toUser(p.y))}). Tap a guide to bring it here; tap empty space when done.`); } this.invalidate(); }
   targetPoint() {
@@ -1485,6 +1547,17 @@ export class SimView {
     }
     const was = this.drag;
     this.drag = Drag.NONE;
+    // edge → pin resize: the tapped edge stays chosen only until the next tap
+    const prevEdge = this.edgeSel; this.edgeSel = null; if (prevEdge && !this.edgeBoxOpen) this.invalidate();
+    if (!this.moved && was === Drag.PIN && prevEdge && !this.selGuide) {
+      const bolt = this.pinDrag?.bolt ?? [], j = bolt.find(q => q.a === prevEdge.b.id || q.b === prevEdge.b.id);
+      if (j) { this.edgeSel = prevEdge; this.edgePin = j; this.onEdgePin?.(prevEdge, j); this.invalidate(); return; }
+      this.status(`That pin isn't on ${prevEdge.b.name}. Tap an edge of a part, then a pin on that part.`);
+    }
+    if (!this.moved && (was === Drag.BODY || was === Drag.FIXED) && this._tool === Tool.MOVE && !this.selGuide && !this.target && !this.plusHit) {
+      const ed = this.edgeAt(x, y);
+      if (ed) { this.select(ed.b); this.edgeSel = ed; this.edgePin = null; this.status(`${ed.b.name}: ${ed.name} chosen (green). Tap a pin on it to set the distance from the pin's center to this edge.`); this.invalidate(); return; }
+    }
     if (!this.moved && (was === Drag.BODY || was === Drag.PAN || was === Drag.FIXED) && this.plusHit && this._tool === Tool.MOVE && !this.selGuide) { const q = this.plusHit; this.plusHit = null; this.select(q); this.setTarget({ kind: 'center', id: q.id }); return; }
     if (!this.moved && was !== Drag.NONE) {
       // double tap on empty space = fit

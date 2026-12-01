@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.5.8';
+export const VERSION = '1.5.9';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -149,6 +149,7 @@ class App {
     v.onMulti = () => this.syncGroup();
     v.onGuideSel = (g) => this.syncGuide(g);
     v.onPinSel = (bolt) => this.syncPin(bolt);
+    v.onEdgePin = (e, j) => this.edgeBox(e, j);
     v.onEditDistance = m => this.editDistance(m);
     v.onMeasures = txt => { this.calcText.textContent = txt; this.calcText.hidden = txt === ''; };
     v.onSelect = () => this.syncSel();
@@ -430,6 +431,33 @@ class App {
     if (t === Tool.SELECT) { const b = this.selected(); this.view.select(null); if (b && !this.view.multi.size) this.view.setMulti([b.id]); }
     else if (this.view.multi.size) this.view.setMulti([]);
     this.syncGroup();
+  }
+  // pin center → green edge: a small box on the drawing next to the pin
+  edgeBox(e, j) {
+    document.querySelector('.edgebox')?.remove();
+    const v = this.view, cur = v.edgeDist(e, j), p = this.s.jointWorldPoint(j);
+    const inp = el('input', { class: 'inp', type: 'text', inputmode: 'decimal', value: fmtTrim(+Units.toUser(cur).toFixed(Units.inch ? 4 : 2)) });
+    const close = () => { box.remove(); v.edgeBoxOpen = false; v.edgeSel = null; v.edgePin = null; v.invalidate(); };
+    const set = () => {
+      const val = Calc.eval(inp.value); if (val == null || val < 0) { this.say('Type a distance (0 or more).'); return; }
+      const before = cur, ok = v.setEdgeDist(e, j, Units.fromUser(val));
+      if (!ok) { this.say('That would make the part too small.'); return; }
+      const L = (x) => fmtTrim(+Units.toUser(x).toFixed(3));
+      box.remove(); v.edgeBoxOpen = false; this.syncSel();
+      this.say(`${e.b.name}: ${e.name} is ${L(Units.fromUser(val))} ${Units.label} from the pin's center (was ${L(before)}). Size now ${L(e.b.w)} × ${L(e.b.h)} ${Units.label}. The pins didn't move.`);
+    };
+    inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') set(); if (ev.key === 'Escape') close(); });
+    const box = el('div', { class: 'edgebox' }, el('span', { text: 'pin → edge' }), inp, el('span', { text: Units.label }),
+      el('button', { class: 'btn', type: 'button', text: 'Set', onclick: set }), el('button', { class: 'btn', type: 'button', text: '✖', onclick: close }));
+    const stage = document.getElementById('stage'); stage.append(box);
+    const sx = v.sx(p.x), sy = v.sy(p.y);
+    const bw = box.offsetWidth, bh = box.offsetHeight;
+    box.style.left = Math.max(4, Math.min(stage.clientWidth - bw - 4, sx - bw / 2)) + 'px';
+    const ep = v.edgePoint(e, j), below = v.sy(ep.y) > sy;          // keep the box off the edge: on the other side of the pin
+    box.style.top = Math.max(4, Math.min(stage.clientHeight - bh - 4, below ? sy - bh - 26 : sy + 26)) + 'px';
+    v.edgeBoxOpen = true;
+    this.say(`${e.b.name}: type the distance from the pin's center to the green ${e.name}, then Set. Only that edge moves.`);
+    setTimeout(() => { inp.focus(); inp.select(); }, 50);
   }
   syncPin(bolt) {
     this.pinBolt = bolt; this.pnBox.hidden = !bolt; if (!bolt) return;
