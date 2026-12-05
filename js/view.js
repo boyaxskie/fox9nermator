@@ -21,7 +21,7 @@ export const Tool = Object.freeze({
 });
 export const TOOLS = [Tool.MOVE, Tool.SELECT, Tool.PIN, Tool.SLIDE, Tool.SLOT, Tool.MESH, Tool.BELT, Tool.WELD, Tool.CUT, Tool.CORNER, Tool.LOCK, Tool.TRACE, Tool.MEASURE, Tool.DELETE];
 
-const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6, GUIDE: 7, MDOT: 8, GROUP: 9, BOX: 10, GROUPROT: 11, GSNAP: 12 };
+const Drag = { NONE: 0, BODY: 1, FIXED: 2, ROTATE: 3, PAN: 4, ZOOM: 5, PIN: 6, GUIDE: 7, MDOT: 8, GROUP: 9, BOX: 10, GROUPROT: 11, GSNAP: 12, MARK: 13 };
 
 const C = {
   bg: '#14171C', minor: '#1E232A', major: '#2B323B', axis: '#46505C', gridText: '#6B7683',
@@ -418,7 +418,12 @@ export class SimView {
   }
   markNear(px, py) {
     let best = null, bestD = 14;
-    for (const b of this.s.bodies) for (const m of b.marks ?? []) { const p = this.markWorld(b, m), d = hypot(this.sx(p.x) - px, this.sy(p.y) - py); if (d < bestD) { bestD = d; best = { b, m }; } }
+    for (const b of this.s.bodies) for (const m of b.marks ?? []) {
+      const l = b.markLocal(m), hh = b.h / 2 + 3 / this.scale, p1 = b.toWorld(l.x, -hh), p2 = b.toWorld(l.x, hh);
+      const ax = this.sx(p1.x), ay = this.sy(p1.y), bx = this.sx(p2.x), by = this.sy(p2.y), vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy || 1;
+      const t = max(0, min(1, ((px - ax) * vx + (py - ay) * vy) / L2)), d = hypot(px - ax - t * vx, py - ay - t * vy);
+      if (d < bestD) { bestD = d; best = { b, m }; }
+    }
     return best;
   }
   addMark(e, d) {
@@ -1483,6 +1488,7 @@ export class SimView {
       }
       this.invalidate(); return;
     }
+    if (this._tool === Tool.MOVE && (this.markHit = this.markNear(x, y))) { this.drag = Drag.MARK; return; }
     if (this.selGuide && this._tool === Tool.MOVE) {
       if (this.grabPin(x, y)) { this.drag = Drag.GSNAP; this.gsnapPin = true; this.gsnapB = null; return; }      // a pin: it goes onto the guide
       // the part whose + is under the finger wins (its center goes onto the guide), else the part under the finger (its nearest edge)
@@ -1536,6 +1542,7 @@ export class SimView {
       case Drag.BODY: if (sel) { const sn = this.snapToGuides(sel, this.grabLx, this.grabLy, w); this.movePoint(sel, this.grabLx, this.grabLy, sn.w.x, sn.w.y, 12); this.guideSay(sel, sn.hit); this.liveChange(); } break;
       case Drag.GUIDE: { const g = this.guideHot, step = Units.inch ? 25.4 / 100 : 0.5, at = Math.round((g.v ? w.x : w.y) / step) * step; const r = g.ref != null ? this.s.guideById(g.ref) : null; if (r) g.off = at - r.at; else g.at = at; this.s.updateGuides(); this.status(`${this.guideLabel(g)}. Tap it to type a spot or delete it.`); this.liveChange(); } break;
       case Drag.MDOT: this.dragDot(w); break;
+      case Drag.MARK: this.drag = Drag.PAN; this.markHit = null; break;      // dragged off a mark: just move the view
       case Drag.GSNAP: {                                  // dragging a part (or pin) while a guide is chosen: just drag it
         if (this.gsnapPin) { this.gsnapPin = false; this.drag = Drag.PIN; this.dragPin(w); break; }
         const b = this.gsnapB; this.gsnapB = null; this.selectGuide(null);
@@ -1574,6 +1581,7 @@ export class SimView {
     }
     const was = this.drag;
     this.drag = Drag.NONE;
+    if (was === Drag.MARK) { const mh = this.markHit; this.markHit = null; if (mh && !this.moved) { if (this.selGuide) this.selectGuide(null); this.select(mh.b); this.setTarget({ kind: 'mark', id: mh.b.id, mark: mh.m }); this.markSel = mh; this.onMarkSel?.(mh); this.invalidate(); } return; }
     // edge → pin resize: the tapped edge stays chosen only until the next tap
     const prevEdge = this.edgeSel; this.edgeSel = null; if (prevEdge && !this.edgeBoxOpen) this.invalidate();
     if (!this.moved && was === Drag.PIN && prevEdge && !this.selGuide) {
@@ -1611,7 +1619,10 @@ export class SimView {
       this.boxA = this.boxB = null;
     }
     if (was === Drag.GUIDE) { const g = this.guideHot; this.guideHot = null; if (g && !this.moved && this.target) this.guideToTarget(g); else if (g) this.selectGuide(g); }
-    if (was === Drag.PIN && !this.moved) { if (!this.selGuide) this.setTarget({ kind: 'pin', j: this.pinDrag.bolt[0] }); this.pinInfo(); this.onPinSel?.(this.pinDrag.bolt); }
+    if (was === Drag.PIN && !this.moved) {
+      if (!this.selGuide) this.setTarget({ kind: 'pin', j: this.pinDrag.bolt[0] }); this.pinInfo(); this.onPinSel?.(this.pinDrag.bolt);
+      const mk = this.markNear(x, y); if (mk) { this.markSel = mk; this.onMarkSel?.(mk); }       // a pin sitting on a mark: the mark's box (change / 🗑) opens too
+    }
     this.moved = false;
     this.invalidate();
     this.ensureSprings();
@@ -1856,6 +1867,8 @@ export class SimView {
       }
       case Tool.MEASURE: this.measureTap(px, py, w, hits); break;
       case Tool.DELETE: {
+        const mk = this.markNear(px, py);
+        if (mk) { mk.b.marks.splice(mk.b.marks.indexOf(mk.m), 1); if (!mk.b.marks.length) delete mk.b.marks; this.status(`${mk.b.name}: mark M${mk.m.id} deleted.`); this.done(); return; }
         if (this.grabDot(px, py) || this.distLineNear(px, py, 14)) {
           const m = this.dotDrag?.m ?? this.distLineNear(px, py, 14); this.dotDrag = null;
           s.measures.splice(s.measures.indexOf(m), 1); this.status(`${m.name} deleted.`); this.done(); return;
