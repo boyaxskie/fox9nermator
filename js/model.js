@@ -191,7 +191,10 @@ export class Body {
   }
 
   // local points that pins / tracers snap to
-  snapPoints() {
+  // marks: { id, side: 'L' | 'R', d: mm from that end } on the bar's center line; they stay at d from that end whatever the size or angle
+  markLocal(m) { return new P2(m.side === 'R' ? this.w / 2 - m.d : -this.w / 2 + m.d, 0); }
+  snapPoints() { const p = this.snapPointsBase(); for (const m of this.marks ?? []) p.push(this.markLocal(m)); return p; }
+  snapPointsBase() {
     const w = this.w; const h = this.h;
     switch (this.type) {
       // angle: the corner + both leg ends, on the middle of the metal
@@ -729,7 +732,7 @@ export class Scene {
       const n = Object.assign(new Body(this.nextId++, m.type), m);
       n.id = ids.set(m.id, this.nextId - 1).get(m.id);
       n.x = m.x + dx; n.y = m.y + dy;
-      n.corners = m.corners ? m.corners.map((c) => ({ ...c })) : null;
+      n.corners = m.corners ? m.corners.map((c) => ({ ...c })) : null; n.marks = m.marks ? m.marks.map((c) => ({ ...c })) : undefined;
       if (m.label) {                               // Cam → Cam 2 → Cam 3 …
         const base = m.label.replace(/ \d+$/, ''); let k = 2;
         while (this.bodies.some((o) => o.label === `${base} ${k}`)) k++;
@@ -754,7 +757,7 @@ export class Scene {
       const n = Object.assign(new Body(this.nextId++, m.type), m);
       n.id = this.nextId - 1; ids.set(m.id, n.id);
       n.x = m.x + dx; n.y = m.y + dy;
-      n.corners = m.corners ? m.corners.map((c) => ({ ...c })) : null;
+      n.corners = m.corners ? m.corners.map((c) => ({ ...c })) : null; n.marks = m.marks ? m.marks.map((c) => ({ ...c })) : undefined;
       if (m.label) { const base = m.label.replace(/ \d+$/, ''); let k = 2; while (this.bodies.some((o) => o.label === `${base} ${k}`) || copies.some((o) => o.label === `${base} ${k}`)) k++; n.label = `${base} ${k}`; }
       copies.push(n);
     }
@@ -784,7 +787,7 @@ export class Scene {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const m of t.bodies) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y); }
     const dx = cx - (x0 + x1) / 2, dy = cy - (y0 + y1) / 2, ids = new Map();
-    const copies = t.bodies.map((m) => { const n = Object.assign(new Body(this.nextId++, m.type), m); n.id = this.nextId - 1; ids.set(m.id, n.id); n.x = m.x + dx; n.y = m.y + dy; n.corners = m.corners ? m.corners.map((c) => ({ ...c })) : null; return n; });
+    const copies = t.bodies.map((m) => { const n = Object.assign(new Body(this.nextId++, m.type), m); n.id = this.nextId - 1; ids.set(m.id, n.id); n.x = m.x + dx; n.y = m.y + dy; n.corners = m.corners ? m.corners.map((c) => ({ ...c })) : null; n.marks = m.marks ? m.marks.map((c) => ({ ...c })) : undefined; return n; });
     for (const n of copies) if (n.via) n.via = ids.get(n.via) ?? 0;
     for (const j of t.joints) if (ids.has(j.a) && ids.has(j.b)) { const k = Object.assign(new Joint(j.kind, j.a, j.b), j); k.a = ids.get(j.a); k.b = ids.get(j.b); this.joints.push(k); }
     this.bodies.push(...copies);
@@ -1057,6 +1060,7 @@ export class Scene {
       ...(b.corners && b.corners.length ? { corners: b.corners.map((c) => ({ x: num(c.x), y: num(c.y), r: num(c.r) })) } : {}),
       ...(b.color ? { color: b.color } : {}),
       ...(b.label ? { label: b.label } : {}),
+      ...(b.marks?.length ? { marks: b.marks.map((m) => ({ id: m.id, side: m.side, d: num(m.d) })) } : {}),
     }));
     o.joints = this.joints.map((j) => ({
       kind: j.kind.name, a: j.a, b: j.b,
@@ -1096,6 +1100,7 @@ export class Scene {
         b.pushType = optBoolean(bo, 'push', false);
         b.wall = optDouble(bo, 'wall', 2.0);
         b.skew = optDouble(bo, 'skew', 0.5);
+        if (Array.isArray(bo.marks)) b.marks = bo.marks.filter((m) => m && (m.side === 'L' || m.side === 'R') && Number.isFinite(+m.d)).map((m) => ({ id: +m.id || 1, side: m.side, d: +m.d }));
         b.plain = optBoolean(bo, 'plain', false);
         b.cut = [0, 1, 2, 3].includes(bo.cut) ? bo.cut : 0;
         b.via = Number.isInteger(bo.via) ? bo.via : 0;

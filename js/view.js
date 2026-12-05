@@ -398,7 +398,33 @@ export class SimView {
     for (const b of this.s.bodies) { if (b.cut) continue; const x = this.sx(b.x), y = this.sy(b.y); /* exact spot, no pixel rounding: lines up with a pin there */ c.moveTo(x - r, y); c.lineTo(x + r, y); c.moveTo(x, y - r); c.lineTo(x, y + r); }
     c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = 3.5; c.stroke();         // dark halo, then white: visible on any color
     c.strokeStyle = '#FFFFFF'; c.lineWidth = 1.5; c.stroke();
+    this.drawMarks(c);
     c.restore();
+  }
+  // 📍 marks: a red line across the bar + a small + on its center line, labelled M1, M2…
+  markWorld(b, m) { const l = b.markLocal(m); return b.toWorld(l.x, l.y); }
+  drawMarks(c) {
+    c.save(); c.font = 'bold 11px system-ui, sans-serif';
+    for (const b of this.s.bodies) for (const m of b.marks ?? []) {
+      const l = b.markLocal(m), hh = b.h / 2 + 3 / this.scale;
+      const p1 = b.toWorld(l.x, -hh), p2 = b.toWorld(l.x, hh), pc = b.toWorld(l.x, 0);
+      const x = this.sx(pc.x), y = this.sy(pc.y), on = this.markSel && this.markSel.m === m;
+      c.strokeStyle = on ? '#FFD54F' : '#FF5252'; c.lineWidth = on ? 3 : 2; c.setLineDash([]);
+      c.beginPath(); c.moveTo(this.sx(p1.x), this.sy(p1.y)); c.lineTo(this.sx(p2.x), this.sy(p2.y)); c.stroke();
+      c.beginPath(); c.moveTo(x - 5, y); c.lineTo(x + 5, y); c.moveTo(x, y - 5); c.lineTo(x, y + 5); c.stroke();
+      c.fillStyle = c.strokeStyle; c.fillText(`M${m.id}`, this.sx(p2.x) + 3, this.sy(p2.y) - 3);
+    }
+    c.restore();
+  }
+  markNear(px, py) {
+    let best = null, bestD = 14;
+    for (const b of this.s.bodies) for (const m of b.marks ?? []) { const p = this.markWorld(b, m), d = hypot(this.sx(p.x) - px, this.sy(p.y) - py); if (d < bestD) { bestD = d; best = { b, m }; } }
+    return best;
+  }
+  addMark(e, d) {
+    const b = e.b; if (d < 0 || d > b.w) return null;
+    const m = { id: 1 + Math.max(0, ...(b.marks ?? []).map(q => q.id)), side: e.side, d };
+    (b.marks ??= []).push(m); this.onCommit?.(); this.invalidate(); return m;
   }
   // Pick guides…: the next 2 taps on guide lines choose them (same direction), then done(g1, g2)
   startPickGuides(done) { this.pickGuides = { picked: [], done }; this.status('Tap the first guide line (2 needed, same direction). Tap empty space to cancel.'); }
@@ -1338,9 +1364,10 @@ export class SimView {
   targetPoint() {
     const t = this.target; if (!t) return null;
     if (t.kind === 'pin') return this.s.joints.includes(t.j) ? this.s.jointWorldPoint(t.j) : null;
+    if (t.kind === 'mark') { const b = this.s.byId(t.id); return b && b.marks?.includes(t.mark) ? this.markWorld(b, t.mark) : null; }
     const b = this.s.byId(t.id); return b ? new P2(b.x, b.y) : null;
   }
-  targetName() { const t = this.target; return t.kind === 'pin' ? 'Pin' : `${this.s.byId(t.id)?.name ?? 'Part'}'s center`; }
+  targetName() { const t = this.target; return t.kind === 'pin' ? 'Pin' : t.kind === 'mark' ? `${this.s.byId(t.id)?.name ?? 'Part'}'s mark M${t.mark.id}` : `${this.s.byId(t.id)?.name ?? 'Part'}'s center`; }
   guideToTarget(g) {
     const p = this.targetPoint(); if (!p) { this.target = null; return; }
     const at = g.v ? p.x : p.y, r = g.ref != null ? this.s.guideById(g.ref) : null;
@@ -1476,8 +1503,8 @@ export class SimView {
       } else {
         const b = this.hitAll(w)[0];
         // pressed right on a part's + mark: a tap (no drag) makes it the target for guides
-        this.plusHit = null;
-        for (const q of this.s.bodies) if (!q.cut && hypot(this.sx(q.x) - x, this.sy(q.y) - y) < 14) { this.plusHit = q; break; }
+        this.plusHit = null; this.markHit = this.markNear(x, y);
+        if (!this.markHit) for (const q of this.s.bodies) if (!q.cut && hypot(this.sx(q.x) - x, this.sy(q.y) - y) < 14) { this.plusHit = q; break; }
         const g = !b ? this.guideNear(x, y) : null;
         if (g) { this.drag = Drag.GUIDE; this.guideHot = g; }
         if (b) {
@@ -1554,9 +1581,12 @@ export class SimView {
       if (j) { this.edgeSel = prevEdge; this.edgePin = j; this.onEdgePin?.(prevEdge, j); this.invalidate(); return; }
       this.status(`That pin isn't on ${prevEdge.b.name}. Tap an edge of a part, then a pin on that part.`);
     }
+    if (!this.moved && (was === Drag.BODY || was === Drag.FIXED || was === Drag.PAN) && this._tool === Tool.MOVE && !this.selGuide && this.markHit) {
+      const mh = this.markHit; this.markHit = null; this.select(mh.b); this.setTarget({ kind: 'mark', id: mh.b.id, mark: mh.m }); this.markSel = mh; this.onMarkSel?.(mh); this.invalidate(); return;
+    }
     if (!this.moved && (was === Drag.BODY || was === Drag.FIXED) && this._tool === Tool.MOVE && !this.selGuide && !this.target && !this.plusHit) {
       const ed = this.edgeAt(x, y);
-      if (ed) { this.select(ed.b); this.edgeSel = ed; this.edgePin = null; this.status(`${ed.b.name}: ${ed.name} chosen (green). Tap a pin on it to set the distance from the pin's center to this edge.`); this.invalidate(); return; }
+      if (ed) { this.select(ed.b); this.edgeSel = ed; this.edgePin = null; this.status(`${ed.b.name}: ${ed.name} chosen (green). Type a distance to put a 📍 mark, or tap a pin on it to set the pin → edge distance.`); if (ed.side === 'L' || ed.side === 'R') this.onEdgeSel?.(ed); this.invalidate(); return; }
     }
     if (!this.moved && (was === Drag.BODY || was === Drag.PAN || was === Drag.FIXED) && this.plusHit && this._tool === Tool.MOVE && !this.selGuide) { const q = this.plusHit; this.plusHit = null; this.select(q); this.setTarget({ kind: 'center', id: q.id }); return; }
     if (!this.moved && was !== Drag.NONE) {
@@ -1630,7 +1660,7 @@ export class SimView {
         else if (was === Drag.PAN && hits[0] && this.isLocked(hits[0])) this.status(this.lockedMsg(hits[0]));
         else if (was === Drag.PAN && hits.length === 0) {
           const bj = this.beltNear(px, py);
-          if (bj) this.status(this.beltInfo(bj)); else { this.select(null); if (this.selGuide) this.selectGuide(null); if (this.target) { this.target = null; this.onPinSel?.(null); this.status('Done.'); } }
+          if (bj) this.status(this.beltInfo(bj)); else { this.select(null); if (this.selGuide) this.selectGuide(null); if (this.target) { this.target = null; this.onPinSel?.(null); this.status('Done.'); } if (this.markSel) { this.markSel = null; this.onMarkSel?.(null); } }
         }
         break;
       }

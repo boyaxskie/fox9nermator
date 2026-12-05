@@ -7,7 +7,7 @@ import { Units, Calc } from './calc.js';
 import { Help } from './help.js';
 import { SimView, Tool, TOOLS } from './view.js';
 
-export const VERSION = '1.5.9';
+export const VERSION = '1.6.0';
 const PI = Math.PI;
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -150,6 +150,8 @@ class App {
     v.onGuideSel = (g) => this.syncGuide(g);
     v.onPinSel = (bolt) => this.syncPin(bolt);
     v.onEdgePin = (e, j) => this.edgeBox(e, j);
+    v.onEdgeSel = (e) => this.markBox(e, null);
+    v.onMarkSel = (mh) => (mh ? this.markBox({ b: mh.b, side: mh.m.side, name: mh.m.side === 'R' ? 'right end' : 'left end' }, mh.m) : document.querySelector('.edgebox')?.remove());
     v.onEditDistance = m => this.editDistance(m);
     v.onMeasures = txt => { this.calcText.textContent = txt; this.calcText.hidden = txt === ''; };
     v.onSelect = () => this.syncSel();
@@ -433,6 +435,35 @@ class App {
     this.syncGroup();
   }
   // pin center → green edge: a small box on the drawing next to the pin
+  // 📍 a mark at a distance from a bar's end: new (after tapping the end edge) or an existing one (tap it: change / delete)
+  markBox(e, m) {
+    document.querySelector('.edgebox')?.remove();
+    const v = this.view, b = e.b, L = (x) => fmtTrim(+Units.toUser(x).toFixed(Units.inch ? 4 : 2));
+    const inp = el('input', { class: 'inp', type: 'text', inputmode: 'decimal', value: m ? L(m.d) : '' , placeholder: Units.inch ? '1/2' : '10' });
+    const close = () => { box.remove(); v.edgeBoxOpen = false; v.edgeSel = null; v.markSel = null; v.invalidate(); };
+    const go = () => {
+      const val = Calc.eval(inp.value); if (val == null || val < 0) { this.say(`Type the distance from the ${e.name} (e.g. ${Units.inch ? '1/2' : '12'}).`); return; }
+      const d = Units.fromUser(val);
+      if (d > b.w) { this.say(`${b.name} is only ${L(b.w)} ${Units.label} long.`); return; }
+      if (m) { m.d = d; v.onCommit?.(); this.say(`${b.name}: M${m.id} is ${L(d)} ${Units.label} from the ${e.name}.`); }
+      else { const nm = v.addMark(e, d); this.say(`${b.name}: mark M${nm.id} at ${L(d)} ${Units.label} from the ${e.name}. Pins snap onto it; tap it, then a guide, to bring the guide here.`); }
+      close();
+    };
+    inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') go(); if (ev.key === 'Escape') close(); });
+    const kids = [el('span', { text: m ? `📍 M${m.id} from ${e.name}` : '📍 mark from edge' }), inp, el('span', { text: Units.label }),
+      el('button', { class: 'btn', type: 'button', text: m ? 'Set' : 'Add mark', onclick: go })];
+    if (m) kids.push(el('button', { class: 'btn', type: 'button', text: '🗑', onclick: () => { b.marks.splice(b.marks.indexOf(m), 1); if (!b.marks.length) delete b.marks; v.target = null; v.onCommit?.(); close(); this.say(`${b.name}: M${m.id} deleted.`); } }));
+    kids.push(el('button', { class: 'btn', type: 'button', text: '✖', onclick: close }));
+    const box = el('div', { class: 'edgebox' }, ...kids);
+    const stage = document.getElementById('stage'); stage.append(box);
+    const hw = b.w / 2, p = b.toWorld(e.side === 'R' ? hw : -hw, 0);
+    const sx = v.sx(p.x), sy = v.sy(p.y), bw = box.offsetWidth, bh = box.offsetHeight;
+    box.style.left = Math.max(4, Math.min(stage.clientWidth - bw - 4, sx - bw / 2)) + 'px';
+    box.style.top = Math.max(4, Math.min(stage.clientHeight - bh - 4, sy + 30)) + 'px';
+    v.edgeBoxOpen = true;
+    if (m) this.say(`${b.name}: M${m.id}, ${L(m.d)} ${Units.label} from the ${e.name}. Change it, 🗑 delete it, or tap a guide to bring it here.`);
+    if (!m) setTimeout(() => inp.focus(), 50);
+  }
   edgeBox(e, j) {
     document.querySelector('.edgebox')?.remove();
     const v = this.view, cur = v.edgeDist(e, j), p = this.s.jointWorldPoint(j);
